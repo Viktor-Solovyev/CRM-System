@@ -424,6 +424,40 @@ test("компания и мессенджер вверху, воронки ра
   await expect(page.getByRole("dialog", { name: "Новый диалог" }).getByRole("combobox", { name: "Собеседник" })).toHaveValue("staff");
 });
 
+test("схема компании перемещается за сетку, а карточки открываются по клику", async ({ page }) => {
+  const fixture = crmFixture();
+  await fixture.setup(page);
+  await page.goto("/company");
+
+  const canvas = page.getByRole("region", { name: "Дерево отделов" });
+  const box = await canvas.boundingBox();
+  const offset = () => canvas.evaluate((element) => ({ left: element.scrollLeft, top: element.scrollTop }));
+  const initial = await offset();
+  const start = { x: box.x + 80, y: box.y + 75 };
+
+  await page.mouse.move(start.x, start.y);
+  await expect(canvas).toHaveCSS("cursor", "grab");
+  await page.mouse.down();
+  await expect(canvas).toHaveCSS("cursor", "grabbing");
+  await page.mouse.move(start.x - 45, start.y - 40);
+  expect(await offset()).toEqual({ left: initial.left + 45, top: initial.top + 40 });
+  await page.mouse.up();
+  await expect(canvas).toHaveCSS("cursor", "grab");
+
+  const card = canvas.getByRole("article", { name: "Компания", exact: true });
+  const heading = card.getByRole("heading");
+  await heading.hover();
+  await expect(heading).toHaveCSS("cursor", "default");
+  const cardBox = await heading.boundingBox();
+  const afterPan = await offset();
+  await page.mouse.down();
+  await page.mouse.move(cardBox.x + 12, cardBox.y + 20);
+  expect(await offset()).toEqual(afterPan);
+  await page.mouse.up();
+  await card.getByRole("button", { name: "Сотрудники · Компания", exact: true }).click();
+  await expect(page).toHaveURL(/\/company\?tab=employees$/);
+});
+
 test("чаты сделок и задач открываются в разделах мессенджера", async ({ page }) => {
   const fixture = crmFixture();
   fixture.data.messages["deal:deal-1"] = [{ message_id: "m-deal", body: "Согласуем поставку", author_name: "Ирина", created_at: new Date().toISOString() }];

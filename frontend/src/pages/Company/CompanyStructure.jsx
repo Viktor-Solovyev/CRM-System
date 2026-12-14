@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import Avatar from "../../components/Avatar/Avatar";
 import Icon from "../../components/Icon/Icon";
 import RequestState from "../../components/RequestState/RequestState";
@@ -54,6 +54,9 @@ function OrgCard({ title, head, employees, onView, onEdit, root = false }) {
 
 export default function CompanyStructure({ usersRequest, departmentsRequest, onView, onEdit }) {
   const canvas = useRef(null);
+  const chart = useRef(null);
+  const drag = useRef(null);
+  const [panning, setPanning] = useState(false);
   const ready = Boolean(usersRequest.data && departmentsRequest.data);
   const departments = departmentsRequest.data?.items || [];
   const users = (usersRequest.data?.items || []).filter((user) => user.is_active !== false);
@@ -62,10 +65,42 @@ export default function CompanyStructure({ usersRequest, departmentsRequest, onV
 
   useLayoutEffect(() => {
     if (ready) {
-      const chart = canvas.current;
-      chart.scrollLeft = (chart.scrollWidth - chart.clientWidth) / 2;
+      const viewport = canvas.current;
+      viewport.scrollLeft = (viewport.scrollWidth - viewport.clientWidth) / 2;
+      viewport.scrollTop = chart.current.offsetTop;
     }
   }, [ready]);
+
+  function startPan(event) {
+    if (event.pointerType !== "mouse" || event.button !== 0
+      || !event.target.closest(".org-board") || event.target.closest(".org-card, button, a")) return;
+
+    const viewport = event.currentTarget;
+    event.preventDefault();
+    viewport.setPointerCapture(event.pointerId);
+    drag.current = {
+      pointerId: event.pointerId,
+      x: event.clientX,
+      y: event.clientY,
+      left: viewport.scrollLeft,
+      top: viewport.scrollTop,
+    };
+    setPanning(true);
+  }
+
+  function movePan(event) {
+    const start = drag.current;
+    if (start?.pointerId !== event.pointerId) return;
+    const viewport = event.currentTarget;
+    viewport.scrollLeft = start.left + start.x - event.clientX;
+    viewport.scrollTop = start.top + start.y - event.clientY;
+  }
+
+  function stopPan(event) {
+    if (drag.current?.pointerId !== event.pointerId) return;
+    drag.current = null;
+    setPanning(false);
+  }
 
   for (const user of users) {
     for (const id of user.department_ids || user.departments?.map((department) => department.department_id) || []) {
@@ -97,14 +132,18 @@ export default function CompanyStructure({ usersRequest, departmentsRequest, onV
     </div>;
   }
   return (
-    <section className="panel org-canvas" aria-label="Дерево отделов" ref={canvas}>
-      <div className="org-chart">
-        <OrgCard title="Компания" employees={users} onView={() => onView("")} root />
-        {renderBranches(buildTree(departments))}
+    <section className={`panel org-canvas${panning ? " is-panning" : ""}`} aria-label="Дерево отделов" tabIndex={0} ref={canvas}
+      onPointerDown={startPan} onPointerMove={movePan} onPointerUp={stopPan}
+      onPointerCancel={stopPan} onLostPointerCapture={stopPan}>
+      <div className="org-board">
+        <div className="org-chart" ref={chart}>
+          <OrgCard title="Компания" employees={users} onView={() => onView("")} root />
+          {renderBranches(buildTree(departments))}
+          {!departments.length && <p className="org-empty muted">Отделов пока нет</p>}
+          {departmentsRequest.error && <RequestState request={departmentsRequest} />}
+          {usersRequest.error && <RequestState request={usersRequest} />}
+        </div>
       </div>
-      {!departments.length && <p className="org-empty muted">Отделов пока нет</p>}
-      {departmentsRequest.error && <RequestState request={departmentsRequest} />}
-      {usersRequest.error && <RequestState request={usersRequest} />}
     </section>
   );
 }

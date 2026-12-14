@@ -38,11 +38,28 @@
 .company-role-row p { margin-top: 3px; }
 
 .org-canvas {
+  --org-pan-x: clamp(64px, 12vw, 160px);
+  --org-pan-y: clamp(56px, 9vh, 96px);
+  position: relative;
+  height: clamp(320px, 62vh, 660px);
   overflow: auto;
-  padding: 28px 20px;
+  cursor: grab;
+}
+
+.org-board {
+  width: max-content;
+  min-width: calc(100% + 2 * var(--org-pan-x));
+  min-height: calc(100% + 2 * var(--org-pan-y));
+  padding: var(--org-pan-y) var(--org-pan-x);
   background-color: var(--bg);
   background-image: radial-gradient(var(--line) 0.7px, transparent 0.7px);
   background-size: 16px 16px;
+}
+
+.org-canvas.is-panning,
+.org-canvas.is-panning * {
+  cursor: grabbing;
+  user-select: none;
 }
 
 .org-chart,
@@ -52,7 +69,7 @@
   align-items: center;
 }
 
-.org-chart { width: max-content; min-width: 100%; }
+.org-chart { width: max-content; min-width: 100%; padding: 28px 20px; }
 .org-empty { margin-top: 18px; text-align: center; }
 
 .org-branches {
@@ -95,6 +112,7 @@
   border: 1px solid var(--line-strong);
   border-radius: var(--r-lg);
   background: var(--surface);
+  cursor: default;
 }
 
 .org-card-root { border-color: var(--accent); }
@@ -140,8 +158,9 @@
 .org-avatars .avatar { margin-left: -3px; border: 1px solid var(--surface); }
 
 @media (max-width: 700px) {
-  .org-canvas { padding: 14px 10px; }
-  .org-chart { width: 100%; align-items: stretch; }
+  .org-canvas { --org-pan-x: 32px; --org-pan-y: 48px; }
+  .org-board { width: calc(100% + 2 * var(--org-pan-x)); }
+  .org-chart { width: 100%; align-items: stretch; padding: 14px 10px; }
   .org-card { width: min(100%, 300px); }
   .org-branches { display: block; margin-left: 8px; padding-top: 0; border-left: 1px solid var(--line-strong); }
   .org-branches::before,
