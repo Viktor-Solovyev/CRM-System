@@ -1,0 +1,701 @@
+import asyncio
+import json
+import os
+import secrets
+import uuid
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from fastapi import Depends, FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field
+
+from microservices.shared.config import load_config
+from microservices.shared.db import apply_schema_file, create_database
+from microservices.shared.domain_logic import DepartmentNode, resolve_hierarchy_successor
+from microservices.shared.events import KafkaProducerClient, build_event_envelope
+from microservices.shared.health import create_health_router
+from microservices.shared.security import (
+    CurrentUser,
+    create_access_token,
+    hash_password,
+    make_auth_dependency,
+    merge_permissions,
+    require_permission,
+    verify_password,
+)
+
+SCHEMA_PATH = Path(__file__).parent / "schema.sql"
+MAX_FAILED_ATTEMPTS = 5
+LOCK_DURATION_MINUTES = 10
+MAX_AVATAR_LEN = 450_000
+ALLOWED_AVATAR_PREFIXES = ("data:image/png;base64,", "data:image/jpeg;base64,", "data:image/webp;base64,")
+
+ROLE_PRESETS = [
+    (
+        "Администратор",
+        "Полный доступ ко всем разделам, настройкам компании и правам",
+        True,
+        {"*": True},
+    ),
+    (
+        "Руководитель отдела",
+        "Управление воронками, сделками, клиентами, задачами и приглашениями",
+        True,
+        {
+            "deals.view": True,
+            "deals.edit_all": True,
+            "pipelines.manage": True,
+            "contacts.view": True,
+            "contacts.edit": True,
+            "tasks.view": True,
+            "tasks.create": True,
+            "tasks.boards.manage": True,
+            "org.view": True,
+            "users.invite": True,
+        },
+    ),
+    (
+        "Менеджер",
+        "Ведение сделок, клиентов, организаций и задач",
+        True,
+        {
+            "deals.view": True,
+            "deals.edit": True,
+            "contacts.view": True,
+            "contacts.edit": True,
+            "tasks.view": True,
+            "tasks.create": True,
+            "org.view": True,
+        },
+    ),
+]
+
+config = load_config(require_pepper=True)
+database = create_database(config.database_url)
+kafka = KafkaProducerClient(config.kafka_bootstrap_servers)
+
+
+async def _load_user_context(user_id: str) -> Optional[Dict[str, Any]]:
+    user_row = await database.fetch_one(
+        """SELECT user_id, email, full_name, avatar, is_active, token_version
+           FROM auth_schema.users
+           WHERE user_id = :uid""",
+        {"uid": user_id},
+    )
+    if not user_row or not user_row["is_active"]:
+        return None
+
+    role_rows = await database.fetch_all(
+        """SELECT r.role_id, r.name, r.permissions
+           FROM auth_schema.roles r
+           JOIN auth_schema.user_roles ur ON ur.role_id = r.role_id
+           WHERE ur.user_id = :uid""",
+        {"uid": user_id},
+    )
+    dept_rows = await database.fetch_all(
+        """SELECT d.department_id, d.name
+           FROM auth_schema.departments d
+           JOIN auth_schema.user_departments ud ON ud.department_id = d.department_id
+           WHERE ud.user_id = :uid""",
+        {"uid": user_id},
+    )
+
+    parsed_perms = []
+    role_ids = []
+    roles = []
+    for row in role_rows:
+        perms = row["permissions"]
+        if isinstance(perms, str):
+            perms = json.loads(perms)
+        parsed_perms.append(perms)
+        rid = str(row["role_id"])
+        role_ids.append(rid)
+        roles.append({"role_id": rid, "name": row["name"]})
+
+    department_ids = [str(row["department_id"]) for row in dept_rows]
+    departments = [{"department_id": str(row["department_id"]), "name": row["name"]} for row in dept_rows]
+
+    return {
+        "user_id": str(user_row["user_id"]),
+        "email": user_row["email"],
+        "full_name": user_row["full_name"],
+        "avatar": user_row["avatar"],
+        "is_active": user_row["is_active"],
+        "token_version": int(user_row["token_version"]),
+        "permissions": merge_permissions(parsed_perms),
+        "role_ids": role_ids,
+        "department_ids": department_ids,
+        "roles": roles,
+        "departments": departments,
+    }
+
+
+async def _verify_jwt_against_db(payload: Dict[str, Any]) -> Optional[CurrentUser]:
+    ctx = await _load_user_context(str(payload["sub"]))
+    if not ctx:
+        return None
+    if int(payload.get("tv", -1)) != ctx["token_version"]:
+        return None
+    return CurrentUser(
+        user_id=ctx["user_id"],
+        email=ctx["email"],
+        full_name=ctx["full_name"],
+        token_version=ctx["token_version"],
+        permissions=ctx["permissions"],
+        role_ids=ctx["role_ids"],
+        department_ids=ctx["department_ids"],
+    )
+
+
+get_current_user = make_auth_dependency(
+    config.jwt_secret_key,
+    config.jwt_algorithm,
+    verify_user_hook=_verify_jwt_against_db,
+)
+
+
+async def _seed_defaults() -> None:
+    for name, desc, is_sys, perms in ROLE_PRESETS:
+        await database.execute(
+            """INSERT INTO auth_schema.roles (name, description, is_system, permissions)
+               VALUES (:name, :desc, :is_sys, CAST(:perms AS jsonb))
+               ON CONFLICT (name) DO NOTHING""",
+            {"name": name, "desc": desc, "is_sys": is_sys, "perms": json.dumps(perms)},
+        )
+
+    existing_user = await database.fetch_one("SELECT user_id FROM auth_schema.users LIMIT 1")
+    if existing_user:
+        return
+
+    admin_email = os.getenv("FIRST_ADMIN_EMAIL", "admin@company.local").strip().lower()
+    admin_password = os.getenv("FIRST_ADMIN_PASSWORD", "").strip()
+    admin_name = os.getenv("FIRST_ADMIN_NAME", "Администратор").strip()
+
+    if not admin_password:
+        if config.app_env == "production":
+            print("[auth_service] FIRST_ADMIN_PASSWORD is empty; bootstrap admin skipped.")
+            return
+        admin_password = "Admin123!ChangeMe"
+
+    pwd_hash = await asyncio.to_thread(hash_password, admin_password, config.password_pepper)
+    admin_id = str(uuid.uuid4())
+    await database.execute(
+        """INSERT INTO auth_schema.users (user_id, email, full_name, password_hash)
+           VALUES (:uid, :email, :name, :pwd)
+           ON CONFLICT (email) DO NOTHING""",
+        {"uid": admin_id, "email": admin_email, "name": admin_name, "pwd": pwd_hash},
+    )
+
+    admin_role = await database.fetch_one(
+        "SELECT role_id FROM auth_schema.roles WHERE name = 'Администратор'"
+    )
+    if admin_role:
+        await database.execute(
+            """INSERT INTO auth_schema.user_roles (user_id, role_id)
+               VALUES (:uid, :rid) ON CONFLICT DO NOTHING""",
+            {"uid": admin_id, "rid": str(admin_role["role_id"])},
+        )
+
+    dept_count = await database.fetch_val("SELECT COUNT(*) FROM auth_schema.departments")
+    if not dept_count:
+        dept_id = str(uuid.uuid4())
+        await database.execute(
+            """INSERT INTO auth_schema.departments (department_id, name, parent_id, head_user_id)
+               VALUES (:did, 'Руководство', NULL, :uid)""",
+            {"did": dept_id, "uid": admin_id},
+        )
+        await database.execute(
+            """INSERT INTO auth_schema.user_departments (user_id, department_id)
+               VALUES (:uid, :did) ON CONFLICT DO NOTHING""",
+            {"uid": admin_id, "did": dept_id},
+        )
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    await database.connect()
+    await apply_schema_file(database, SCHEMA_PATH)
+    await _seed_defaults()
+    await kafka.start()
+    yield
+    await kafka.stop()
+    await database.disconnect()
+
+
+app = FastAPI(
+    title="CRM Auth & Org Service",
+    lifespan=lifespan,
+    docs_url="/docs" if config.expose_docs else None,
+    redoc_url="/redoc" if config.expose_docs else None,
+    openapi_url="/openapi.json" if config.expose_docs else None,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=config.allowed_origins,
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
+)
+app.include_router(create_health_router(database, "auth-service"))
+
+
+class LoginRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=255)
+    password: str = Field(min_length=1, max_length=255)
+
+
+class InviteCreateRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=255)
+    full_name: str = Field(default="", max_length=200)
+    role_ids: List[str] = Field(default_factory=list)
+    department_ids: List[str] = Field(default_factory=list)
+    expires_hours: int = Field(default=72, ge=1, le=720)
+
+
+class InviteAcceptRequest(BaseModel):
+    full_name: str = Field(min_length=2, max_length=200)
+    password: str = Field(min_length=8, max_length=255)
+
+
+class ProfileUpdateRequest(BaseModel):
+    full_name: Optional[str] = Field(default=None, min_length=2, max_length=200)
+    avatar: Optional[str] = None
+
+
+class DepartmentRequest(BaseModel):
+    name: str = Field(min_length=2, max_length=150)
+    parent_id: Optional[str] = None
+    head_user_id: Optional[str] = None
+
+
+class RoleRequest(BaseModel):
+    name: str = Field(min_length=2, max_length=120)
+    description: str = Field(default="", max_length=500)
+    permissions: Dict[str, bool] = Field(default_factory=dict)
+
+
+class UserAssignmentsRequest(BaseModel):
+    role_ids: List[str] = Field(default_factory=list)
+    department_ids: List[str] = Field(default_factory=list)
+
+
+@app.post("/api/auth/login")
+async def login(body: LoginRequest):
+    email_norm = body.email.strip().lower()
+    user = await database.fetch_one(
+        """SELECT user_id, email, full_name, password_hash, is_active,
+                  token_version, failed_login_attempts, locked_until
+           FROM auth_schema.users
+           WHERE LOWER(email) = :email""",
+        {"email": email_norm},
+    )
+    if not user:
+        raise HTTPException(status_code=401, detail="Неверный email или пароль")
+    if not user["is_active"]:
+        raise HTTPException(status_code=403, detail="Учётная запись деактивирована")
+
+    now = datetime.now(timezone.utc)
+    if user["locked_until"] and user["locked_until"] > now:
+        raise HTTPException(status_code=429, detail="Слишком много попыток входа. Попробуйте позже.")
+
+    ok = await asyncio.to_thread(verify_password, body.password, user["password_hash"], config.password_pepper)
+    uid = str(user["user_id"])
+    if not ok:
+        attempts = int(user["failed_login_attempts"]) + 1
+        locked_until = now + timedelta(minutes=LOCK_DURATION_MINUTES) if attempts >= MAX_FAILED_ATTEMPTS else None
+        await database.execute(
+            """UPDATE auth_schema.users
+               SET failed_login_attempts = :attempts, locked_until = :locked
+               WHERE user_id = :uid""",
+            {"attempts": attempts, "locked": locked_until, "uid": uid},
+        )
+        raise HTTPException(status_code=401, detail="Неверный email или пароль")
+
+    await database.execute(
+        """UPDATE auth_schema.users
+           SET failed_login_attempts = 0, locked_until = NULL
+           WHERE user_id = :uid""",
+        {"uid": uid},
+    )
+
+    ctx = await _load_user_context(uid)
+    assert ctx is not None
+    access_token = create_access_token(
+        user_id=ctx["user_id"],
+        email=ctx["email"],
+        full_name=ctx["full_name"],
+        token_version=ctx["token_version"],
+        permissions=ctx["permissions"],
+        role_ids=ctx["role_ids"],
+        department_ids=ctx["department_ids"],
+        secret_key=config.jwt_secret_key,
+        algorithm=config.jwt_algorithm,
+        expires_minutes=config.jwt_expire_minutes,
+    )
+    return {"access_token": access_token, "token_type": "bearer", "user": ctx}
+
+
+@app.get("/api/auth/me")
+async def auth_me(current_user: CurrentUser = Depends(get_current_user)):
+    ctx = await _load_user_context(current_user.user_id)
+    if not ctx:
+        raise HTTPException(status_code=401, detail="Пользователь не найден")
+    return {"user": ctx}
+
+
+@app.post("/api/auth/logout")
+async def auth_logout(current_user: CurrentUser = Depends(get_current_user)):
+    await database.execute(
+        "UPDATE auth_schema.users SET token_version = token_version + 1 WHERE user_id = :uid",
+        {"uid": current_user.user_id},
+    )
+    return {"status": "logged_out"}
+
+
+@app.get("/api/auth/invites")
+async def list_invites(current_user: CurrentUser = Depends(get_current_user)):
+    require_permission(current_user, "users.invite")
+    rows = await database.fetch_all(
+        """SELECT invite_id, token, email, full_name, role_ids, department_ids, expires_at, accepted_at, created_at
+           FROM auth_schema.invites
+           ORDER BY created_at DESC"""
+    )
+    return {"items": [dict(r) for r in rows]}
+
+
+@app.post("/api/auth/invites", status_code=201)
+async def create_invite(body: InviteCreateRequest, current_user: CurrentUser = Depends(get_current_user)):
+    require_permission(current_user, "users.invite")
+    email_norm = body.email.strip().lower()
+    existing = await database.fetch_one(
+        "SELECT user_id FROM auth_schema.users WHERE LOWER(email) = :email",
+        {"email": email_norm},
+    )
+    if existing:
+        raise HTTPException(status_code=409, detail="Сотрудник с таким email уже зарегистрирован")
+
+    token = secrets.token_urlsafe(32)
+    invite_id = str(uuid.uuid4())
+    expires_at = datetime.now(timezone.utc) + timedelta(hours=body.expires_hours)
+    await database.execute(
+        """INSERT INTO auth_schema.invites (invite_id, token, email, full_name, role_ids, department_ids, created_by, expires_at)
+           VALUES (:iid, :tok, :email, :name, CAST(:rids AS jsonb), CAST(:dids AS jsonb), :creator, :exp)""",
+        {
+            "iid": invite_id,
+            "tok": token,
+            "email": email_norm,
+            "name": body.full_name.strip(),
+            "rids": json.dumps(body.role_ids),
+            "dids": json.dumps(body.department_ids),
+            "creator": current_user.user_id,
+            "exp": expires_at,
+        },
+    )
+    return {
+        "invite_id": invite_id,
+        "token": token,
+        "invite_path": f"/invite/{token}",
+        "email": email_norm,
+        "expires_at": expires_at.isoformat(),
+    }
+
+
+@app.get("/api/auth/invites/{token}")
+async def get_invite_info(token: str):
+    row = await database.fetch_one(
+        "SELECT email, full_name, expires_at, accepted_at FROM auth_schema.invites WHERE token = :tok",
+        {"tok": token},
+    )
+    if not row:
+        raise HTTPException(status_code=404, detail="Приглашение не найдено")
+    if row["accepted_at"] is not None:
+        raise HTTPException(status_code=410, detail="Приглашение уже использовано")
+    if row["expires_at"] <= datetime.now(timezone.utc):
+        raise HTTPException(status_code=410, detail="Срок действия приглашения истёк")
+    return {"email": row["email"], "full_name": row["full_name"], "expires_at": row["expires_at"]}
+
+
+@app.post("/api/auth/invites/{token}/accept", status_code=201)
+async def accept_invite(token: str, body: InviteAcceptRequest):
+    invite = await database.fetch_one(
+        "SELECT * FROM auth_schema.invites WHERE token = :tok",
+        {"tok": token},
+    )
+    if not invite or invite["accepted_at"] is not None:
+        raise HTTPException(status_code=404, detail="Приглашение недействительно или уже использовано")
+    if invite["expires_at"] <= datetime.now(timezone.utc):
+        raise HTTPException(status_code=410, detail="Срок действия приглашения истёк")
+
+    user_id = str(uuid.uuid4())
+    pwd_hash = await asyncio.to_thread(hash_password, body.password, config.password_pepper)
+    async with database.transaction():
+        await database.execute(
+            """INSERT INTO auth_schema.users (user_id, email, full_name, password_hash)
+               VALUES (:uid, :email, :name, :pwd)""",
+            {"uid": user_id, "email": invite["email"], "name": body.full_name.strip(), "pwd": pwd_hash},
+        )
+        role_ids = invite["role_ids"] if isinstance(invite["role_ids"], list) else json.loads(invite["role_ids"])
+        dept_ids = invite["department_ids"] if isinstance(invite["department_ids"], list) else json.loads(invite["department_ids"])
+        for rid in role_ids:
+            await database.execute(
+                "INSERT INTO auth_schema.user_roles (user_id, role_id) VALUES (:uid, :rid) ON CONFLICT DO NOTHING",
+                {"uid": user_id, "rid": rid},
+            )
+        for did in dept_ids:
+            await database.execute(
+                "INSERT INTO auth_schema.user_departments (user_id, department_id) VALUES (:uid, :did) ON CONFLICT DO NOTHING",
+                {"uid": user_id, "did": did},
+            )
+        await database.execute(
+            "UPDATE auth_schema.invites SET accepted_at = now() WHERE invite_id = :iid",
+            {"iid": str(invite["invite_id"])},
+        )
+
+    ctx = await _load_user_context(user_id)
+    assert ctx is not None
+    access_token = create_access_token(
+        user_id=ctx["user_id"],
+        email=ctx["email"],
+        full_name=ctx["full_name"],
+        token_version=ctx["token_version"],
+        permissions=ctx["permissions"],
+        role_ids=ctx["role_ids"],
+        department_ids=ctx["department_ids"],
+        secret_key=config.jwt_secret_key,
+        algorithm=config.jwt_algorithm,
+        expires_minutes=config.jwt_expire_minutes,
+    )
+    return {"access_token": access_token, "token_type": "bearer", "user": ctx}
+
+
+@app.get("/api/users")
+async def list_users(current_user: CurrentUser = Depends(get_current_user)):
+    rows = await database.fetch_all(
+        "SELECT user_id, email, full_name, avatar, is_active, created_at FROM auth_schema.users ORDER BY full_name"
+    )
+    items = []
+    for row in rows:
+        ctx = await _load_user_context(str(row["user_id"]))
+        if ctx:
+            items.append(ctx)
+        else:
+            items.append(
+                {
+                    "user_id": str(row["user_id"]),
+                    "email": row["email"],
+                    "full_name": row["full_name"],
+                    "avatar": row["avatar"],
+                    "is_active": row["is_active"],
+                    "roles": [],
+                    "departments": [],
+                }
+            )
+    return {"items": items}
+
+
+@app.get("/api/users/profile")
+async def get_profile(current_user: CurrentUser = Depends(get_current_user)):
+    return await _load_user_context(current_user.user_id)
+
+
+@app.patch("/api/users/profile")
+async def update_profile(body: ProfileUpdateRequest, current_user: CurrentUser = Depends(get_current_user)):
+    if body.avatar is not None and body.avatar != "":
+        if len(body.avatar) > MAX_AVATAR_LEN or not body.avatar.startswith(ALLOWED_AVATAR_PREFIXES):
+            raise HTTPException(status_code=400, detail="Допустимы только PNG/JPEG/WebP аватары до 350 КБ")
+
+    updates = []
+    params: Dict[str, Any] = {"uid": current_user.user_id}
+    if body.full_name is not None:
+        updates.append("full_name = :name")
+        params["name"] = body.full_name.strip()
+    if body.avatar is not None:
+        updates.append("avatar = :avatar")
+        params["avatar"] = body.avatar or None
+
+    if updates:
+        await database.execute(
+            f"UPDATE auth_schema.users SET {', '.join(updates)} WHERE user_id = :uid",
+            params,
+        )
+    return await _load_user_context(current_user.user_id)
+
+
+@app.post("/api/users/{user_id}/deactivate")
+async def deactivate_user(user_id: str, current_user: CurrentUser = Depends(get_current_user)):
+    require_permission(current_user, "*")
+    if user_id == current_user.user_id:
+        raise HTTPException(status_code=400, detail="Нельзя деактивировать самого себя")
+
+    target = await database.fetch_one(
+        "SELECT user_id, full_name, is_active FROM auth_schema.users WHERE user_id = :uid",
+        {"uid": user_id},
+    )
+    if not target:
+        raise HTTPException(status_code=404, detail="Сотрудник не найден")
+
+    await database.execute(
+        """UPDATE auth_schema.users
+           SET is_active = FALSE, token_version = token_version + 1
+           WHERE user_id = :uid""",
+        {"uid": user_id},
+    )
+
+    dept_rows = await database.fetch_all(
+        "SELECT department_id, parent_id, head_user_id FROM auth_schema.departments"
+    )
+    departments_by_id = {
+        str(r["department_id"]): DepartmentNode(
+            department_id=str(r["department_id"]),
+            parent_id=str(r["parent_id"]) if r["parent_id"] else None,
+            head_user_id=str(r["head_user_id"]) if r["head_user_id"] else None,
+        )
+        for r in dept_rows
+    }
+    user_depts = await database.fetch_all(
+        "SELECT department_id FROM auth_schema.user_departments WHERE user_id = :uid",
+        {"uid": user_id},
+    )
+    active_rows = await database.fetch_all(
+        "SELECT user_id FROM auth_schema.users WHERE is_active = TRUE"
+    )
+    active_ids = {str(r["user_id"]) for r in active_rows}
+
+    successor_id = resolve_hierarchy_successor(
+        deactivated_user_id=user_id,
+        user_department_ids=[str(r["department_id"]) for r in user_depts],
+        departments_by_id=departments_by_id,
+        active_user_ids=active_ids,
+    )
+
+    event = build_event_envelope(
+        event_type="user_deactivated",
+        entity_type="user",
+        entity_id=user_id,
+        actor_id=current_user.user_id,
+        payload={
+            "deactivated_user_id": user_id,
+            "deactivated_user_name": target["full_name"],
+            "successor_user_id": successor_id,
+        },
+    )
+    await kafka.publish("crm.users.events", event, key=user_id)
+    return {"status": "deactivated", "user_id": user_id, "successor_user_id": successor_id}
+
+
+@app.get("/api/org/departments")
+async def list_departments(current_user: CurrentUser = Depends(get_current_user)):
+    rows = await database.fetch_all(
+        "SELECT department_id, name, parent_id, head_user_id, created_at FROM auth_schema.departments ORDER BY name"
+    )
+    return {"items": [dict(r) for r in rows]}
+
+
+@app.post("/api/org/departments", status_code=201)
+async def create_department(body: DepartmentRequest, current_user: CurrentUser = Depends(get_current_user)):
+    require_permission(current_user, "*")
+    dept_id = str(uuid.uuid4())
+    await database.execute(
+        """INSERT INTO auth_schema.departments (department_id, name, parent_id, head_user_id)
+           VALUES (:did, :name, :pid, :hid)""",
+        {"did": dept_id, "name": body.name.strip(), "pid": body.parent_id, "hid": body.head_user_id},
+    )
+    return {"department_id": dept_id, "name": body.name.strip(), "parent_id": body.parent_id, "head_user_id": body.head_user_id}
+
+
+@app.patch("/api/org/departments/{department_id}")
+async def update_department(department_id: str, body: DepartmentRequest, current_user: CurrentUser = Depends(get_current_user)):
+    require_permission(current_user, "*")
+    if body.parent_id == department_id:
+        raise HTTPException(status_code=400, detail="Отдел не может ссылаться сам на себя")
+    await database.execute(
+        """UPDATE auth_schema.departments
+           SET name = :name, parent_id = :pid, head_user_id = :hid
+           WHERE department_id = :did""",
+        {"did": department_id, "name": body.name.strip(), "pid": body.parent_id, "hid": body.head_user_id},
+    )
+    return {"department_id": department_id, "name": body.name.strip(), "parent_id": body.parent_id, "head_user_id": body.head_user_id}
+
+
+@app.delete("/api/org/departments/{department_id}")
+async def delete_department(department_id: str, current_user: CurrentUser = Depends(get_current_user)):
+    require_permission(current_user, "*")
+    await database.execute("DELETE FROM auth_schema.departments WHERE department_id = :did", {"did": department_id})
+    return {"status": "deleted"}
+
+
+@app.get("/api/org/roles")
+async def list_roles(current_user: CurrentUser = Depends(get_current_user)):
+    rows = await database.fetch_all(
+        "SELECT role_id, name, description, is_system, permissions, created_at FROM auth_schema.roles ORDER BY is_system DESC, name"
+    )
+    items = []
+    for r in rows:
+        item = dict(r)
+        if isinstance(item["permissions"], str):
+            item["permissions"] = json.loads(item["permissions"])
+        items.append(item)
+    return {"items": items}
+
+
+@app.post("/api/org/roles", status_code=201)
+async def create_role(body: RoleRequest, current_user: CurrentUser = Depends(get_current_user)):
+    require_permission(current_user, "*")
+    role_id = str(uuid.uuid4())
+    await database.execute(
+        """INSERT INTO auth_schema.roles (role_id, name, description, is_system, permissions)
+           VALUES (:rid, :name, :desc, FALSE, CAST(:perms AS jsonb))""",
+        {"rid": role_id, "name": body.name.strip(), "desc": body.description.strip(), "perms": json.dumps(body.permissions)},
+    )
+    return {"role_id": role_id, "name": body.name.strip(), "description": body.description.strip(), "permissions": body.permissions}
+
+
+@app.patch("/api/org/roles/{role_id}")
+async def update_role(role_id: str, body: RoleRequest, current_user: CurrentUser = Depends(get_current_user)):
+    require_permission(current_user, "*")
+    await database.execute(
+        """UPDATE auth_schema.roles
+           SET name = :name, description = :desc, permissions = CAST(:perms AS jsonb)
+           WHERE role_id = :rid""",
+        {"rid": role_id, "name": body.name.strip(), "desc": body.description.strip(), "perms": json.dumps(body.permissions)},
+    )
+    return {"role_id": role_id, "name": body.name.strip(), "description": body.description.strip(), "permissions": body.permissions}
+
+
+@app.delete("/api/org/roles/{role_id}")
+async def delete_role(role_id: str, current_user: CurrentUser = Depends(get_current_user)):
+    require_permission(current_user, "*")
+    role = await database.fetch_one("SELECT is_system FROM auth_schema.roles WHERE role_id = :rid", {"rid": role_id})
+    if not role:
+        raise HTTPException(status_code=404, detail="Роль не найдена")
+    if role["is_system"]:
+        raise HTTPException(status_code=400, detail="Системную роль нельзя удалить")
+    await database.execute("DELETE FROM auth_schema.roles WHERE role_id = :rid", {"rid": role_id})
+    return {"status": "deleted"}
+
+
+@app.put("/api/org/users/{user_id}/assignments")
+async def update_user_assignments(
+    user_id: str,
+    body: UserAssignmentsRequest,
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    require_permission(current_user, "*")
+    async with database.transaction():
+        await database.execute("DELETE FROM auth_schema.user_roles WHERE user_id = :uid", {"uid": user_id})
+        await database.execute("DELETE FROM auth_schema.user_departments WHERE user_id = :uid", {"uid": user_id})
+        for rid in body.role_ids:
+            await database.execute(
+                "INSERT INTO auth_schema.user_roles (user_id, role_id) VALUES (:uid, :rid) ON CONFLICT DO NOTHING",
+                {"uid": user_id, "rid": rid},
+            )
+        for did in body.department_ids:
+            await database.execute(
+                "INSERT INTO auth_schema.user_departments (user_id, department_id) VALUES (:uid, :did) ON CONFLICT DO NOTHING",
+                {"uid": user_id, "did": did},
+            )
+    return await _load_user_context(user_id)

@@ -1,0 +1,59 @@
+CREATE SCHEMA IF NOT EXISTS auth_schema;
+
+CREATE TABLE IF NOT EXISTS auth_schema.users (
+    user_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    email VARCHAR(255) NOT NULL UNIQUE,
+    full_name VARCHAR(200) NOT NULL,
+    password_hash VARCHAR(255) NOT NULL,
+    avatar TEXT,
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    token_version INT NOT NULL DEFAULT 1,
+    failed_login_attempts INT NOT NULL DEFAULT 0,
+    locked_until TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS auth_schema.departments (
+    department_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    name VARCHAR(150) NOT NULL,
+    parent_id UUID REFERENCES auth_schema.departments(department_id) ON DELETE SET NULL,
+    head_user_id UUID REFERENCES auth_schema.users(user_id) ON DELETE SET NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS auth_schema.roles (
+    role_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    name VARCHAR(120) NOT NULL UNIQUE,
+    description TEXT NOT NULL DEFAULT '',
+    is_system BOOLEAN NOT NULL DEFAULT FALSE,
+    permissions JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS auth_schema.user_departments (
+    user_id UUID NOT NULL REFERENCES auth_schema.users(user_id) ON DELETE CASCADE,
+    department_id UUID NOT NULL REFERENCES auth_schema.departments(department_id) ON DELETE CASCADE,
+    PRIMARY KEY (user_id, department_id)
+);
+
+CREATE TABLE IF NOT EXISTS auth_schema.user_roles (
+    user_id UUID NOT NULL REFERENCES auth_schema.users(user_id) ON DELETE CASCADE,
+    role_id UUID NOT NULL REFERENCES auth_schema.roles(role_id) ON DELETE CASCADE,
+    PRIMARY KEY (user_id, role_id)
+);
+
+CREATE TABLE IF NOT EXISTS auth_schema.invites (
+    invite_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    token VARCHAR(128) NOT NULL UNIQUE,
+    email VARCHAR(255) NOT NULL,
+    full_name VARCHAR(200) NOT NULL DEFAULT '',
+    role_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+    department_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+    created_by UUID REFERENCES auth_schema.users(user_id) ON DELETE SET NULL,
+    expires_at TIMESTAMPTZ NOT NULL,
+    accepted_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_auth_users_email_lower ON auth_schema.users (LOWER(email));
+CREATE INDEX IF NOT EXISTS idx_auth_invites_token ON auth_schema.invites (token);

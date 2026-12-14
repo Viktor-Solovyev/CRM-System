@@ -1,21 +1,36 @@
 # CRM-System (Self-Hosted)
 
 Микросервисная CRM-система для развёртывания на сервере компании-клиента (`single-tenant / on-premise`).  
-Архитектура построена на стеке **Python (FastAPI) + PostgreSQL + Apache Kafka (KRaft) + Nginx API Gateway + React (JSX + Vite + CSS)** с сохранением подходов проекта `Task-Tracker`.
+Архитектура построена на стеке **Python (FastAPI) + PostgreSQL 16 + Apache Kafka (KRaft) + Nginx API Gateway + React (JSX + Vite + CSS)**.
+
+## Быстрый старт (Docker Compose)
+
+1. Скопируйте файл переменных окружения и задайте секреты и пароли:
+   ```bash
+   cp .env.example .env
+   ```
+2. Запустите все 9 контейнеров:
+   ```bash
+   docker compose up -d --build
+   ```
+3. Откройте CRM в браузере на `http://localhost` (или на порту `FRONTEND_PORT` из `.env`). При первом запуске создаётся учётная запись администратора из `FIRST_ADMIN_EMAIL` / `FIRST_ADMIN_PASSWORD` и базовая воронка продаж.
 
 ## Документация проекта
 
-- [Архитектура системы](docs/crm_architecture.md) — микросервисы, изоляция схем PostgreSQL, Kafka-события, Nginx Gateway и встроенные меры безопасности.
-- [Спецификация MVP и дорожная карта](docs/crm_mvp_spec.md) — границы MVP (v1.0), дорожная карта v1.5 / v2.0, таблицы БД и экраны интерфейса.
+- [Руководство команды и правила разработки](AGENTS.md)
+- [Архитектура системы](docs/crm_architecture.md)
+- [Спецификация MVP и дорожная карта](docs/crm_mvp_spec.md)
+- [Контракты API и событий Kafka](docs/api_contracts.md)
 
-## Микросервисы (планируемая структура)
+## Структура репозитория
 
-| Сервис | Схема БД | Назначение |
+| Компонент | Расположение | Назначение |
 | :--- | :--- | :--- |
-| `auth_service` | `auth_schema` | Аутентификация (JWT + bcrypt/pepper), инвайты, дерево отделов, авторские роли и права доступа |
-| `contacts_service` | `contacts_schema` | Клиенты, организации с реквизитами, проверка дублей, обезличивание (152-ФЗ) |
-| `deals_service` | `deals_schema` | Воронки, настраиваемые стадии, сделки (Канбан/Список), история, проверка дублей |
-| `tasks_service` | `tasks_schema` | Мои задачи, общие доски задач (команды/отделы), назначение задач на роли |
-| `chat_activity_ws_service` | `activity_schema` | Лента активности (Kafka Consumer), чаты к сделкам и задачам, `@упоминания`, WebSocket |
-| `gateway` | — | Nginx API Gateway (`/api/*`, `/ws`) |
-| `frontend` | — | React (JSX) + Vite + CSS + Nginx |
+| `auth_service` | `backend/microservices/auth_service` | Вход (JWT + bcrypt/pepper), инвайты, дерево отделов, роли, деактивация |
+| `contacts_service` | `backend/microservices/contacts_service` | Клиенты и организации с реквизитами, дубли, обезличивание по 152-ФЗ |
+| `deals_service` | `backend/microservices/deals_service` | Воронки, стадии, сделки (Канбан и Список), сортировка, дубли |
+| `tasks_service` | `backend/microservices/tasks_service` | Мои задачи, общие доски, задачи на авторские роли |
+| `chat_activity_ws_service` | `backend/microservices/chat_activity_ws_service` | Лента активности из Kafka, чаты к сделкам/задачам, `@упоминания`, WebSocket |
+| `gateway` | `gateway/nginx.conf` | Nginx API Gateway (`/api/*`, `/ws`, rate limit на вход) |
+| `frontend` | `frontend/` | React 19 (JSX + Vite + CSS, тёмная и светлая темы) + Nginx |
+| `tests` | `tests/backend/` | Модульные и структурные тесты на `pytest` |
