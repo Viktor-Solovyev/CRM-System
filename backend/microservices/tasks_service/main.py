@@ -1,12 +1,14 @@
 import asyncio
 import json
+import os
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
-from fastapi import Depends, FastAPI, HTTPException, Query
+import httpx
+from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
@@ -17,11 +19,171 @@ from microservices.shared.health import create_health_router
 from microservices.shared.security import CurrentUser, make_auth_dependency, require_permission
 
 SCHEMA_PATH = Path(__file__).parent / "schema.sql"
+DEALS_SERVICE_URL = os.getenv("DEALS_SERVICE_URL", "http://deals-service:8000").strip()
+
+COLUMN_NAME_TO_STATUS = {
+    "К выполнению": "open",
+    "В работе": "in_progress",
+    "Готово": "done",
+}
+STATUS_TO_COLUMN_NAME = {v: k for k, v in COLUMN_NAME_TO_STATUS.items()}
+
 config = load_config()
 database = create_database(config.database_url)
 kafka = KafkaProducerClient(config.kafka_bootstrap_servers)
 get_current_user = make_auth_dependency(config.jwt_secret_key, config.jwt_algorithm)
 _consumer_task: Optional[asyncio.Task] = None
+
+
+def _serialize_dt(val: Any) -> Any:
+    return val.isoformat() if isinstance(val, datetime) else val
+
+
+def _serialize_task(row: Any) -> Dict[str, Any]:
+    d = dict(row)
+    for k in (
+        "task_id",
+        "deal_id",
+        "board_id",
+        "column_id",
+        "creator_id",
+        "assignee_user_id",
+        "assignee_role_id",
+        "taken_by_user_id",
+    ):
+        if d.get(k) is not None:
+            d[k] = str(d[k])
+    for k in ("deadline_at", "created_at", "updated_at"):
+        d[k] = _serialize_dt(d.get(k))
+    return d
+
+
+def _serialize_column(row: Any) -> Dict[str, Any]:
+    d = dict(row)
+    d["column_id"] = str(d["column_id"])
+    d["board_id"] = str(d["board_id"])
+    d["status_code"] = COLUMN_NAME_TO_STATUS.get(d["name"])
+    return d
+
+
+def _serialize_board(row: Any, columns: List[Dict[str, Any]], member_ids: List[str]) -> Dict[str, Any]:
+    d = dict(row)
+    d["board_id"] = str(d["board_id"])
+    if d.get("department_id") is not None:
+        d["department_id"] = str(d["department_id"])
+    d["creator_id"] = str(d["creator_id"])
+    d["created_at"] = _serialize_dt(d.get("created_at"))
+    d["columns"] = columns
+    d["member_ids"] = member_ids
+    return d
+
+
+async def _get_board_or_404(board_id: str) -> Dict[str, Any]:
+    try:
+        uuid.UUID(board_id)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Доска не найдена")
+    row = await database.fetch_one("SELECT * FROM tasks_schema.task_boards WHERE board_id = :bid", {"bid": board_id})
+    if not row:
+        raise HTTPException(status_code=404, detail="Доска не найдена")
+    return dict(row)
+
+
+async def _can_access_board(board: Dict[str, Any], user: CurrentUser) -> bool:
+    if user.can("*") or user.can("tasks.boards.manage"):
+        return True
+    if board["scope_type"] == "company" or str(board["creator_id"]) == user.user_id:
+        return True
+    if board["scope_type"] == "department" and board.get("department_id"):
+        if str(board["department_id"]) in user.department_ids:
+            return True
+    member = await database.fetch_one(
+        "SELECT 1 FROM tasks_schema.task_board_members WHERE board_id = :bid AND user_id = :uid",
+        {"bid": str(board["board_id"]), "uid": user.user_id},
+    )
+    return member is not None
+
+
+async def _can_manage_board(board: Dict[str, Any], user: CurrentUser) -> bool:
+    return user.can("*") or user.can("tasks.boards.manage") or str(board["creator_id"]) == user.user_id
+
+
+async def _verify_deal_access(deal_id: str, authorization: Optional[str]) -> None:
+    try:
+        uuid.UUID(deal_id)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Сделка не найдена")
+    if not DEALS_SERVICE_URL or not authorization:
+        return
+    try:
+        async with httpx.AsyncClient(timeout=3.0) as client:
+            resp = await client.get(
+                f"{DEALS_SERVICE_URL}/api/deals/{deal_id}",
+                headers={"Authorization": authorization},
+            )
+    except httpx.HTTPError:
+        raise HTTPException(status_code=503, detail="Сервис сделок временно недоступен")
+    if resp.status_code == 404:
+        raise HTTPException(status_code=404, detail="Сделка не найдена")
+    if resp.status_code == 403:
+        raise HTTPException(status_code=403, detail="Нет доступа к сделке")
+    if resp.status_code == 401:
+        raise HTTPException(status_code=401, detail="Требуется авторизация")
+    if resp.status_code >= 400:
+        raise HTTPException(status_code=502, detail="Ошибка проверки доступа к сделке")
+
+
+async def _can_access_task(task: Dict[str, Any], user: CurrentUser, authorization: Optional[str]) -> bool:
+    if user.can("*") or user.can("tasks.boards.manage"):
+        return True
+    uid = user.user_id
+    if uid in (
+        str(task["creator_id"]),
+        str(task["assignee_user_id"]) if task.get("assignee_user_id") else "",
+        str(task["taken_by_user_id"]) if task.get("taken_by_user_id") else "",
+    ):
+        return True
+    if task.get("assignee_role_id") and task.get("taken_by_user_id") is None:
+        if str(task["assignee_role_id"]) in user.role_ids:
+            return True
+    if task.get("board_id"):
+        board = await database.fetch_one(
+            "SELECT * FROM tasks_schema.task_boards WHERE board_id = :bid",
+            {"bid": str(task["board_id"])},
+        )
+        if board and await _can_access_board(dict(board), user):
+            return True
+    if task.get("deal_id") and user.can("deals.view"):
+        await _verify_deal_access(str(task["deal_id"]), authorization)
+        return True
+    return False
+
+
+async def _process_user_deactivated_event(event: Dict[str, Any]) -> None:
+    event_id = event.get("event_id")
+    payload = event.get("payload") or {}
+    deactivated_id = payload.get("deactivated_user_id")
+    successor_id = payload.get("successor_user_id")
+    if not event_id or not deactivated_id:
+        return
+    async with database.transaction():
+        inserted = await database.fetch_one(
+            """INSERT INTO tasks_schema.processed_events (event_id)
+               VALUES (:eid) ON CONFLICT (event_id) DO NOTHING RETURNING event_id""",
+            {"eid": event_id},
+        )
+        if not inserted:
+            return
+        if successor_id:
+            await database.execute(
+                """UPDATE tasks_schema.tasks
+                   SET assignee_user_id = CASE WHEN assignee_user_id = :old THEN :succ ELSE assignee_user_id END,
+                       taken_by_user_id = CASE WHEN taken_by_user_id = :old THEN :succ ELSE taken_by_user_id END,
+                       updated_at = now()
+                   WHERE status <> 'done'
+                     AND (assignee_user_id = :old OR taken_by_user_id = :old)""",
+                {"succ": successor_id, "old": deactivated_id},
+            )
 
 
 async def _user_events_consumer() -> None:
@@ -43,19 +205,7 @@ async def _user_events_consumer() -> None:
             async for msg in consumer:
                 event = msg.value or {}
                 if event.get("event_type") == "user_deactivated":
-                    payload = event.get("payload") or {}
-                    deactivated_id = payload.get("deactivated_user_id")
-                    successor_id = payload.get("successor_user_id")
-                    if deactivated_id and successor_id:
-                        await database.execute(
-                            """UPDATE tasks_schema.tasks
-                               SET assignee_user_id = CASE WHEN assignee_user_id = :old THEN :succ ELSE assignee_user_id END,
-                                   taken_by_user_id = CASE WHEN taken_by_user_id = :old THEN :succ ELSE taken_by_user_id END,
-                                   updated_at = now()
-                               WHERE status <> 'done'
-                                 AND (assignee_user_id = :old OR taken_by_user_id = :old)""",
-                            {"succ": successor_id, "old": deactivated_id},
-                        )
+                    await _process_user_deactivated_event(event)
         except asyncio.CancelledError:
             break
         except Exception as exc:
@@ -138,28 +288,58 @@ class TaskUpdate(BaseModel):
 @app.get("/api/boards")
 async def list_boards(current_user: CurrentUser = Depends(get_current_user)):
     require_permission(current_user, "tasks.view")
-    if current_user.can("*"):
-        rows = await database.fetch_all("SELECT * FROM tasks_schema.task_boards ORDER BY created_at DESC")
+    if current_user.can("*") or current_user.can("tasks.boards.manage"):
+        rows = await database.fetch_all("SELECT * FROM tasks_schema.task_boards ORDER BY created_at DESC, board_id ASC")
     else:
+        clauses = [
+            "b.scope_type = 'company'",
+            "b.creator_id = :uid",
+            "m.user_id = :uid",
+        ]
+        params: Dict[str, Any] = {"uid": current_user.user_id}
+        if current_user.department_ids:
+            dept_placeholders = ", ".join(f":d{i}" for i in range(len(current_user.department_ids)))
+            for i, did in enumerate(current_user.department_ids):
+                params[f"d{i}"] = did
+            clauses.append(f"(b.scope_type = 'department' AND b.department_id IN ({dept_placeholders}))")
         rows = await database.fetch_all(
-            """SELECT DISTINCT b.*
-               FROM tasks_schema.task_boards b
-               LEFT JOIN tasks_schema.task_board_members m ON m.board_id = b.board_id
-               WHERE b.scope_type = 'company'
-                  OR b.creator_id = :uid
-                  OR m.user_id = :uid
-               ORDER BY b.created_at DESC""",
-            {"uid": current_user.user_id},
+            f"""SELECT DISTINCT b.*
+                FROM tasks_schema.task_boards b
+                LEFT JOIN tasks_schema.task_board_members m ON m.board_id = b.board_id
+                WHERE {' OR '.join(clauses)}
+                ORDER BY b.created_at DESC, b.board_id ASC""",
+            params,
         )
-    cols = await database.fetch_all("SELECT * FROM tasks_schema.task_board_columns ORDER BY position")
+
+    cols = await database.fetch_all("SELECT * FROM tasks_schema.task_board_columns ORDER BY position ASC, column_id ASC")
     cols_by_board: Dict[str, List[Dict[str, Any]]] = {}
     for col in cols:
-        cols_by_board.setdefault(str(col["board_id"]), []).append(dict(col))
+        cols_by_board.setdefault(str(col["board_id"]), []).append(_serialize_column(col))
+
+    board_ids = [str(r["board_id"]) for r in rows]
+    members_by_board: Dict[str, List[str]] = {bid: [] for bid in board_ids}
+    if board_ids:
+        mem_params = {f"b{i}": bid for i, bid in enumerate(board_ids)}
+        placeholders = ", ".join(f":b{i}" for i in range(len(board_ids)))
+        mem_rows = await database.fetch_all(
+            f"SELECT board_id, user_id FROM tasks_schema.task_board_members WHERE board_id IN ({placeholders})",
+            mem_params,
+        )
+        for m in mem_rows:
+            members_by_board[str(m["board_id"])].append(str(m["user_id"]))
+
     items = []
     for r in rows:
-        d = dict(r)
-        d["columns"] = cols_by_board.get(str(r["board_id"]), [])
-        items.append(d)
+        bid = str(r["board_id"])
+        board_dict = dict(r)
+        can_manage = await _can_manage_board(board_dict, current_user)
+        items.append(
+            _serialize_board(
+                board_dict,
+                cols_by_board.get(bid, []),
+                members_by_board.get(bid, []) if can_manage else [],
+            )
+        )
     return {"items": items}
 
 
@@ -168,7 +348,10 @@ async def create_board(body: BoardCreate, current_user: CurrentUser = Depends(ge
     require_permission(current_user, "tasks.create")
     if body.scope_type not in ("company", "department", "team"):
         raise HTTPException(status_code=400, detail="Неверный scope_type")
+    if body.scope_type == "department" and not body.department_id:
+        raise HTTPException(status_code=400, detail="Для доски отдела нужно указать department_id")
     board_id = str(uuid.uuid4())
+    members = sorted(set(body.member_ids) | {current_user.user_id})
     async with database.transaction():
         await database.execute(
             """INSERT INTO tasks_schema.task_boards (board_id, name, description, scope_type, department_id, creator_id)
@@ -178,11 +361,10 @@ async def create_board(body: BoardCreate, current_user: CurrentUser = Depends(ge
                 "name": body.name.strip(),
                 "desc": body.description.strip(),
                 "scope": body.scope_type,
-                "did": body.department_id,
+                "did": body.department_id if body.scope_type == "department" else None,
                 "cid": current_user.user_id,
             },
         )
-        members = set(body.member_ids) | {current_user.user_id}
         for uid in members:
             await database.execute(
                 "INSERT INTO tasks_schema.task_board_members (board_id, user_id) VALUES (:bid, :uid) ON CONFLICT DO NOTHING",
@@ -194,72 +376,168 @@ async def create_board(body: BoardCreate, current_user: CurrentUser = Depends(ge
                    VALUES (:col_id, :bid, :name, :pos)""",
                 {"col_id": str(uuid.uuid4()), "bid": board_id, "name": cname, "pos": pos},
             )
-    return {"board_id": board_id, "name": body.name.strip()}
+    return {"board_id": board_id, "name": body.name.strip(), "member_ids": members}
 
 
 @app.put("/api/boards/{board_id}/members")
 async def update_board_members(board_id: str, body: BoardMembersUpdate, current_user: CurrentUser = Depends(get_current_user)):
     require_permission(current_user, "tasks.create")
+    board = await _get_board_or_404(board_id)
+    if not await _can_manage_board(board, current_user):
+        raise HTTPException(status_code=403, detail="Нет прав изменять состав этой доски")
+    unique_members = sorted(set(body.member_ids))
     async with database.transaction():
         await database.execute("DELETE FROM tasks_schema.task_board_members WHERE board_id = :bid", {"bid": board_id})
-        for uid in set(body.member_ids):
+        for uid in unique_members:
             await database.execute(
                 "INSERT INTO tasks_schema.task_board_members (board_id, user_id) VALUES (:bid, :uid) ON CONFLICT DO NOTHING",
                 {"bid": board_id, "uid": uid},
             )
-    return {"board_id": board_id, "member_ids": list(set(body.member_ids))}
+    return {"board_id": board_id, "member_ids": unique_members}
 
 
 @app.get("/api/tasks")
 async def list_tasks(
-    scope: str = Query(default="my"),
+    scope: Literal["my", "created", "role", "all"] = Query(default="my"),
     board_id: Optional[str] = None,
     deal_id: Optional[str] = None,
     status: Optional[str] = None,
     limit: int = Query(default=100, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
+    authorization: Optional[str] = Header(None),
     current_user: CurrentUser = Depends(get_current_user),
 ):
     require_permission(current_user, "tasks.view")
     clauses = ["1=1"]
-    params: Dict[str, Any] = {"uid": current_user.user_id, "limit": limit, "offset": offset}
+    params: Dict[str, Any] = {"limit": limit, "offset": offset}
 
     if board_id:
+        board = await _get_board_or_404(board_id)
+        if not await _can_access_board(board, current_user):
+            raise HTTPException(status_code=403, detail="Нет доступа к этой доске")
         clauses.append("board_id = :bid")
         params["bid"] = board_id
     elif deal_id:
+        require_permission(current_user, "deals.view")
+        await _verify_deal_access(deal_id, authorization)
         clauses.append("deal_id = :did")
         params["did"] = deal_id
     elif scope == "my":
         clauses.append("(assignee_user_id = :uid OR taken_by_user_id = :uid)")
+        params["uid"] = current_user.user_id
     elif scope == "created":
         clauses.append("creator_id = :uid")
+        params["uid"] = current_user.user_id
     elif scope == "role":
-        if current_user.role_ids:
-            role_placeholders = ", ".join(f":r{i}" for i in range(len(current_user.role_ids)))
-            for i, rid in enumerate(current_user.role_ids):
-                params[f"r{i}"] = rid
-            clauses.append(f"(assignee_role_id IN ({role_placeholders}) AND taken_by_user_id IS NULL)")
-        else:
+        if not current_user.role_ids:
             return {"items": []}
+        role_placeholders = ", ".join(f":r{i}" for i in range(len(current_user.role_ids)))
+        for i, rid in enumerate(current_user.role_ids):
+            params[f"r{i}"] = rid
+        clauses.append(f"(assignee_role_id IN ({role_placeholders}) AND taken_by_user_id IS NULL AND status <> 'done')")
+    elif scope == "all":
+        if not (current_user.can("*") or current_user.can("tasks.boards.manage")):
+            raise HTTPException(status_code=403, detail="Недостаточно прав для просмотра всех задач")
 
     if status:
+        if status not in ("open", "in_progress", "done"):
+            raise HTTPException(status_code=422, detail="Недопустимый статус задачи")
         clauses.append("status = :status")
         params["status"] = status
 
     rows = await database.fetch_all(
         f"""SELECT * FROM tasks_schema.tasks
             WHERE {' AND '.join(clauses)}
-            ORDER BY (status = 'done') ASC, deadline_at ASC NULLS LAST, created_at DESC
+            ORDER BY (status = 'done') ASC, deadline_at ASC NULLS LAST, created_at DESC, task_id ASC
             LIMIT :limit OFFSET :offset""",
         params,
     )
-    return {"items": [dict(r) for r in rows]}
+    return {"items": [_serialize_task(r) for r in rows]}
+
+
+@app.get("/api/tasks/{task_id}")
+async def get_task(
+    task_id: str,
+    authorization: Optional[str] = Header(None),
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    require_permission(current_user, "tasks.view")
+    try:
+        uuid.UUID(task_id)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Задача не найдена")
+    row = await database.fetch_one("SELECT * FROM tasks_schema.tasks WHERE task_id = :tid", {"tid": task_id})
+    if not row:
+        raise HTTPException(status_code=404, detail="Задача не найдена")
+    task = dict(row)
+    if not await _can_access_task(task, current_user, authorization):
+        raise HTTPException(status_code=403, detail="Нет доступа к задаче")
+    return _serialize_task(task)
+
+
+@app.get("/api/tasks/{task_id}/access/{target_user_id}")
+async def check_task_user_access(
+    task_id: str,
+    target_user_id: str,
+    authorization: Optional[str] = Header(None),
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    """Проверка доступа конкретного пользователя к задаче (для фильтрации уведомлений чата)."""
+    row = await database.fetch_one("SELECT * FROM tasks_schema.tasks WHERE task_id = :tid", {"tid": task_id})
+    if not row:
+        return {"allowed": False}
+    task = dict(row)
+    if str(task["creator_id"]) == target_user_id or str(task.get("assignee_user_id") or "") == target_user_id or str(task.get("taken_by_user_id") or "") == target_user_id:
+        return {"allowed": True}
+    if task.get("board_id"):
+        board = await database.fetch_one(
+            "SELECT * FROM tasks_schema.task_boards WHERE board_id = :bid",
+            {"bid": str(task["board_id"])},
+        )
+        if board:
+            if board["scope_type"] == "company" or str(board["creator_id"]) == target_user_id:
+                return {"allowed": True}
+            member = await database.fetch_one(
+                "SELECT 1 FROM tasks_schema.task_board_members WHERE board_id = :bid AND user_id = :uid",
+                {"bid": str(task["board_id"]), "uid": target_user_id},
+            )
+            return {"allowed": member is not None}
+    # Для задач без доски или привязанных к сделке — доступ открыт активному сотруднику с правами
+    return {"allowed": True}
 
 
 @app.post("/api/tasks", status_code=201)
-async def create_task(body: TaskCreate, current_user: CurrentUser = Depends(get_current_user)):
+async def create_task(
+    body: TaskCreate,
+    authorization: Optional[str] = Header(None),
+    current_user: CurrentUser = Depends(get_current_user),
+):
     require_permission(current_user, "tasks.create")
+    if body.column_id and not body.board_id:
+        raise HTTPException(status_code=400, detail="Нельзя указать column_id без board_id")
+    if body.deal_id:
+        require_permission(current_user, "deals.view")
+        await _verify_deal_access(body.deal_id, authorization)
+
+    resolved_column_id = body.column_id
+    resolved_status = "open"
+    if body.board_id:
+        board = await _get_board_or_404(body.board_id)
+        if not await _can_access_board(board, current_user):
+            raise HTTPException(status_code=403, detail="Нет доступа к этой доске")
+        cols = await database.fetch_all(
+            "SELECT * FROM tasks_schema.task_board_columns WHERE board_id = :bid ORDER BY position ASC",
+            {"bid": body.board_id},
+        )
+        if resolved_column_id:
+            col_match = next((c for c in cols if str(c["column_id"]) == resolved_column_id), None)
+            if not col_match:
+                raise HTTPException(status_code=400, detail="Колонка не принадлежит выбранной доске")
+            resolved_status = COLUMN_NAME_TO_STATUS.get(col_match["name"], "open")
+        elif cols:
+            open_col = next((c for c in cols if COLUMN_NAME_TO_STATUS.get(c["name"]) == "open"), cols[0])
+            resolved_column_id = str(open_col["column_id"])
+
     task_id = str(uuid.uuid4())
     assignee_user_id = body.assignee_user_id
     if not assignee_user_id and not body.assignee_role_id:
@@ -267,21 +545,22 @@ async def create_task(body: TaskCreate, current_user: CurrentUser = Depends(get_
 
     await database.execute(
         """INSERT INTO tasks_schema.tasks (
-               task_id, title, description, priority, deadline_at, deal_id,
+               task_id, title, description, status, priority, deadline_at, deal_id,
                board_id, column_id, creator_id, assignee_user_id, assignee_role_id
            ) VALUES (
-               :tid, :title, :desc, :priority, :deadline, :did,
+               :tid, :title, :desc, :status, :priority, :deadline, :did,
                :bid, :col_id, :cid, :auid, :arid
            )""",
         {
             "tid": task_id,
             "title": body.title.strip(),
             "desc": body.description.strip(),
+            "status": resolved_status,
             "priority": body.priority,
             "deadline": body.deadline_at,
             "did": body.deal_id,
             "bid": body.board_id,
-            "col_id": body.column_id,
+            "col_id": resolved_column_id,
             "cid": current_user.user_id,
             "auid": assignee_user_id,
             "arid": body.assignee_role_id,
@@ -306,27 +585,47 @@ async def create_task(body: TaskCreate, current_user: CurrentUser = Depends(get_
         key=task_id,
     )
     row = await database.fetch_one("SELECT * FROM tasks_schema.tasks WHERE task_id = :tid", {"tid": task_id})
-    return dict(row)
+    return _serialize_task(row)
 
 
 @app.post("/api/tasks/{task_id}/claim")
-async def claim_role_task(task_id: str, current_user: CurrentUser = Depends(get_current_user)):
+async def claim_role_task(
+    task_id: str,
+    authorization: Optional[str] = Header(None),
+    current_user: CurrentUser = Depends(get_current_user),
+):
     """Атомарное взятие задачи, назначенной на авторскую роль."""
     require_permission(current_user, "tasks.view")
-    task = await database.fetch_one("SELECT * FROM tasks_schema.tasks WHERE task_id = :tid", {"tid": task_id})
-    if not task:
+    row = await database.fetch_one("SELECT * FROM tasks_schema.tasks WHERE task_id = :tid", {"tid": task_id})
+    if not row:
         raise HTTPException(status_code=404, detail="Задача не найдена")
+    task = dict(row)
     if not task["assignee_role_id"]:
         raise HTTPException(status_code=400, detail="Задача не назначена на роль")
     if not current_user.can("*") and str(task["assignee_role_id"]) not in current_user.role_ids:
         raise HTTPException(status_code=403, detail="У вас нет требуемой роли для этой задачи")
+    if not await _can_access_task(task, current_user, authorization):
+        raise HTTPException(status_code=403, detail="Нет доступа к задаче")
+
+    in_progress_col_id = None
+    if task.get("board_id"):
+        col = await database.fetch_one(
+            """SELECT column_id FROM tasks_schema.task_board_columns
+               WHERE board_id = :bid AND name = :cname""",
+            {"bid": str(task["board_id"]), "cname": STATUS_TO_COLUMN_NAME["in_progress"]},
+        )
+        if col:
+            in_progress_col_id = str(col["column_id"])
 
     claimed = await database.fetch_one(
         """UPDATE tasks_schema.tasks
-           SET taken_by_user_id = :uid, status = 'in_progress', updated_at = now()
-           WHERE task_id = :tid AND taken_by_user_id IS NULL
+           SET taken_by_user_id = :uid,
+               status = 'in_progress',
+               column_id = COALESCE(:col_id, column_id),
+               updated_at = now()
+           WHERE task_id = :tid AND taken_by_user_id IS NULL AND status <> 'done'
            RETURNING *""",
-        {"uid": current_user.user_id, "tid": task_id},
+        {"uid": current_user.user_id, "tid": task_id, "col_id": in_progress_col_id},
     )
     if not claimed:
         raise HTTPException(status_code=409, detail="Задачу уже взял в работу другой сотрудник")
@@ -342,32 +641,74 @@ async def claim_role_task(task_id: str, current_user: CurrentUser = Depends(get_
         ),
         key=task_id,
     )
-    return dict(claimed)
+    return _serialize_task(claimed)
 
 
 @app.patch("/api/tasks/{task_id}")
-async def update_task(task_id: str, body: TaskUpdate, current_user: CurrentUser = Depends(get_current_user)):
+async def update_task(
+    task_id: str,
+    body: TaskUpdate,
+    authorization: Optional[str] = Header(None),
+    current_user: CurrentUser = Depends(get_current_user),
+):
     require_permission(current_user, "tasks.view")
+    existing_row = await database.fetch_one("SELECT * FROM tasks_schema.tasks WHERE task_id = :tid", {"tid": task_id})
+    if not existing_row:
+        raise HTTPException(status_code=404, detail="Задача не найдена")
+    existing = dict(existing_row)
+    if not await _can_access_task(existing, current_user, authorization):
+        raise HTTPException(status_code=403, detail="Нет доступа к задаче")
+
     if body.status is not None and body.status not in ("open", "in_progress", "done"):
         raise HTTPException(status_code=400, detail="Недопустимый статус задачи")
+
+    payload_data = body.model_dump(exclude_unset=True)
+    if "column_id" in payload_data and payload_data["column_id"] is not None:
+        if not existing.get("board_id"):
+            raise HTTPException(status_code=400, detail="Задача не привязана к доске")
+        col = await database.fetch_one(
+            """SELECT column_id, name FROM tasks_schema.task_board_columns
+               WHERE column_id = :cid AND board_id = :bid""",
+            {"cid": payload_data["column_id"], "bid": str(existing["board_id"])},
+        )
+        if not col:
+            raise HTTPException(status_code=400, detail="Колонка не принадлежит доске задачи")
+        inferred_status = COLUMN_NAME_TO_STATUS.get(col["name"])
+        if inferred_status and "status" not in payload_data:
+            payload_data["status"] = inferred_status
+    elif "status" in payload_data and existing.get("board_id"):
+        target_col_name = STATUS_TO_COLUMN_NAME.get(payload_data["status"])
+        if target_col_name:
+            col = await database.fetch_one(
+                """SELECT column_id FROM tasks_schema.task_board_columns
+                   WHERE board_id = :bid AND name = :cname""",
+                {"bid": str(existing["board_id"]), "cname": target_col_name},
+            )
+            if col:
+                payload_data["column_id"] = str(col["column_id"])
+
     updates = []
     params: Dict[str, Any] = {"tid": task_id}
-    for k, v in body.model_dump(exclude_unset=True).items():
+    for k, v in payload_data.items():
         updates.append(f"{k} = :{k}")
         params[k] = v.strip() if isinstance(v, str) else v
+
     if updates:
         await database.execute(
             f"UPDATE tasks_schema.tasks SET {', '.join(updates)}, updated_at = now() WHERE task_id = :tid",
             params,
         )
     row = await database.fetch_one("SELECT * FROM tasks_schema.tasks WHERE task_id = :tid", {"tid": task_id})
-    if not row:
-        raise HTTPException(status_code=404, detail="Задача не найдена")
-    return dict(row)
+    return _serialize_task(row)
 
 
 @app.delete("/api/tasks/{task_id}")
 async def delete_task(task_id: str, current_user: CurrentUser = Depends(get_current_user)):
     require_permission(current_user, "tasks.create")
+    row = await database.fetch_one("SELECT creator_id FROM tasks_schema.tasks WHERE task_id = :tid", {"tid": task_id})
+    if not row:
+        raise HTTPException(status_code=404, detail="Задача не найдена")
+    if not (current_user.can("*") or current_user.can("tasks.boards.manage") or str(row["creator_id"]) == current_user.user_id):
+        raise HTTPException(status_code=403, detail="Удалить задачу может только автор или руководитель")
     await database.execute("DELETE FROM tasks_schema.tasks WHERE task_id = :tid", {"tid": task_id})
     return {"status": "deleted"}

@@ -139,6 +139,7 @@ services:
       JWT_ALGORITHM: ${JWT_ALGORITHM:-HS256}
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost}
       KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
+      DEALS_SERVICE_URL: http://deals-service:8000
     depends_on:
       postgres:
         condition: service_healthy
@@ -164,6 +165,9 @@ services:
       JWT_ALGORITHM: ${JWT_ALGORITHM:-HS256}
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost}
       KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
+      AUTH_SERVICE_URL: http://auth-service:8000
+      DEALS_SERVICE_URL: http://deals-service:8000
+      TASKS_SERVICE_URL: http://tasks-service:8000
     depends_on:
       postgres:
         condition: service_healthy

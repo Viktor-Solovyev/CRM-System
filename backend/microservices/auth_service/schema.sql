@@ -55,5 +55,18 @@ CREATE TABLE IF NOT EXISTS auth_schema.invites (
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+CREATE TABLE IF NOT EXISTS auth_schema.outbox_events (
+    event_id UUID PRIMARY KEY,
+    topic VARCHAR(120) NOT NULL,
+    partition_key VARCHAR(120) NOT NULL DEFAULT '',
+    payload JSONB NOT NULL,
+    status VARCHAR(20) NOT NULL DEFAULT 'pending',
+    attempts INT NOT NULL DEFAULT 0,
+    last_error TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    sent_at TIMESTAMPTZ
+);
+
 CREATE INDEX IF NOT EXISTS idx_auth_users_email_lower ON auth_schema.users (LOWER(email));
 CREATE INDEX IF NOT EXISTS idx_auth_invites_token ON auth_schema.invites (token);
+CREATE INDEX IF NOT EXISTS idx_auth_outbox_pending ON auth_schema.outbox_events (created_at ASC) WHERE status = 'pending';

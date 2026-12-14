@@ -1,8 +1,22 @@
 from dataclasses import dataclass
-from typing import Dict, Iterable, List, Optional, Set
+from typing import Any, Dict, Iterable, List, Optional, Set
 
 
 SORT_STEP = 1000
+
+
+def merge_permissions(role_permissions_list: Iterable[Dict[str, Any]]) -> Dict[str, bool]:
+    """Сложение разрешений нескольких ролей пользователя по логическому ИЛИ (OR)."""
+    merged: Dict[str, bool] = {}
+    for perms in role_permissions_list:
+        if not isinstance(perms, dict):
+            continue
+        for key, value in perms.items():
+            if value is True:
+                merged[key] = True
+            elif key not in merged:
+                merged[key] = False
+    return merged
 
 
 def compute_midpoint_sort_order(prev_order: Optional[int], next_order: Optional[int]) -> Optional[int]:

@@ -1,3 +1,4 @@
+import asyncio
 import json
 import uuid
 from datetime import datetime, timezone
@@ -41,6 +42,8 @@ class KafkaProducerClient:
             self._producer = AIOKafkaProducer(
                 bootstrap_servers=self.bootstrap_servers,
                 value_serializer=lambda v: json.dumps(v, default=str).encode("utf-8"),
+                request_timeout_ms=3000,
+                retry_backoff_ms=200,
             )
             await self._producer.start()
         except Exception as exc:
@@ -57,7 +60,10 @@ class KafkaProducerClient:
             return False
         try:
             key_bytes = key.encode("utf-8") if key else None
-            await self._producer.send_and_wait(topic, value=event, key=key_bytes)
+            await asyncio.wait_for(
+                self._producer.send_and_wait(topic, value=event, key=key_bytes),
+                timeout=2.5,
+            )
             return True
         except Exception as exc:
             print(f"[Kafka] Failed to publish to {topic}: {exc}")

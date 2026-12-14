@@ -44,6 +44,11 @@ CREATE TABLE IF NOT EXISTS tasks_schema.tasks (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+CREATE TABLE IF NOT EXISTS tasks_schema.processed_events (
+    event_id UUID PRIMARY KEY,
+    processed_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 CREATE INDEX IF NOT EXISTS idx_tasks_assignee_user ON tasks_schema.tasks (assignee_user_id) WHERE status <> 'done';
 CREATE INDEX IF NOT EXISTS idx_tasks_assignee_role ON tasks_schema.tasks (assignee_role_id) WHERE taken_by_user_id IS NULL;
 CREATE INDEX IF NOT EXISTS idx_tasks_deal ON tasks_schema.tasks (deal_id) WHERE deal_id IS NOT NULL;

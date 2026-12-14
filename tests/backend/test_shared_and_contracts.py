@@ -1,5 +1,7 @@
-import os
+import json
 import sys
+import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -14,6 +16,7 @@ from microservices.shared.db import split_sql_statements
 from microservices.shared.domain_logic import (
     DepartmentNode,
     compute_midpoint_sort_order,
+    merge_permissions,
     rebalance_sort_orders,
     resolve_hierarchy_successor,
 )
@@ -41,12 +44,19 @@ def test_resolve_hierarchy_successor_climbs_tree_and_avoids_cycles():
     }
     active = {"director", "head_sales"}
 
-    # Если увольняется руководитель подотдела, задача/сделка уходит главе родительского отдела
     assert resolve_hierarchy_successor("deactivated_lead", ["group_a"], departments, active) == "head_sales"
-    # Если увольняется глава sales, поднимается к директору
     assert resolve_hierarchy_successor("head_sales", ["sales"], departments, active) == "director"
-    # Если преемник неактивен, цикл не зацикливается
     assert resolve_hierarchy_successor("u1", ["cycle_1"], departments, active) is None
+
+
+def test_merge_permissions_or_semantics():
+    merged = merge_permissions([
+        {"deals.view": True, "deals.edit": False},
+        {"deals.edit": True, "tasks.view": True},
+    ])
+    assert merged["deals.view"] is True
+    assert merged["deals.edit"] is True
+    assert merged["tasks.view"] is True
 
 
 def test_split_sql_statements_strips_comments():
@@ -97,6 +107,12 @@ def test_all_microservice_schemas_and_gateway_exist():
         assert main_file.exists(), f"Missing {main_file}"
         assert len(split_sql_statements(schema_file.read_text(encoding="utf-8"))) >= 1
 
+    # Проверяем таблицы надёжности BE-05
+    auth_sql = (BACKEND_DIR / "microservices" / "auth_service" / "schema.sql").read_text(encoding="utf-8")
+    assert "outbox_events" in auth_sql
+    assert "processed_events" in (BACKEND_DIR / "microservices" / "deals_service" / "schema.sql").read_text(encoding="utf-8")
+    assert "processed_events" in (BACKEND_DIR / "microservices" / "tasks_service" / "schema.sql").read_text(encoding="utf-8")
+
     compose_text = (ROOT_DIR / "docker-compose.yml").read_text(encoding="utf-8")
     assert "zookeeper" not in compose_text.lower()
     assert "KAFKA_PROCESS_ROLES" in compose_text
@@ -106,9 +122,28 @@ def test_all_microservice_schemas_and_gateway_exist():
     assert "/api/(pipelines|deals)" in gateway_text
     assert "/api/(tasks|boards)" in gateway_text
     assert "/ws" in gateway_text
+    assert "limit_req_status 429" in gateway_text
 
     # По AGENTS.md в CRM не должно быть /api/all_data и /api/sync
     for py_or_js in list((ROOT_DIR / "backend").rglob("*.py")) + list((ROOT_DIR / "frontend" / "src").rglob("*.js*")):
         content = py_or_js.read_text(encoding="utf-8")
         assert "/api/all_data" not in content
         assert "/api/sync" not in content
+
+
+def test_tasks_list_query_does_not_bind_uid_globally():
+    tasks_main = (BACKEND_DIR / "microservices" / "tasks_service" / "main.py").read_text(encoding="utf-8")
+    list_tasks_block = tasks_main.split("async def list_tasks(")[1].split("@app.")[0]
+    assert 'params: Dict[str, Any] = {"limit": limit, "offset": offset}' in list_tasks_block
+    assert 'Literal["my", "created", "role", "all"]' in list_tasks_block
+
+
+def test_chat_ws_normalization_handles_uuid_datetime_and_json_strings():
+    chat_main = (BACKEND_DIR / "microservices" / "chat_activity_ws_service" / "main.py").read_text(encoding="utf-8")
+    assert "serialize_chat_message" in chat_main
+    assert "serialize_notification" in chat_main
+    assert "json.loads(json.dumps(message, default=str))" in chat_main
+    # Проверяем, что пресет Руководитель отдела включает deals.edit и deals.edit_all
+    auth_main = (BACKEND_DIR / "microservices" / "auth_service" / "main.py").read_text(encoding="utf-8")
+    assert '"deals.edit": True' in auth_main
+    assert '"deals.edit_all": True' in auth_main

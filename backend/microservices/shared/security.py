@@ -39,18 +39,7 @@ def verify_password(plain_password: str, hashed_password: str, pepper: str = "")
         return False
 
 
-def merge_permissions(role_permissions_list: Iterable[Dict[str, Any]]) -> Dict[str, bool]:
-    """Сложение разрешений нескольких ролей пользователя по логическому ИЛИ (OR)."""
-    merged: Dict[str, bool] = {}
-    for perms in role_permissions_list:
-        if not isinstance(perms, dict):
-            continue
-        for key, value in perms.items():
-            if value is True:
-                merged[key] = True
-            elif key not in merged:
-                merged[key] = False
-    return merged
+from microservices.shared.domain_logic import merge_permissions  # noqa: F401
 
 
 def create_access_token(

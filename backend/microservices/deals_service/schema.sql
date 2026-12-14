@@ -57,6 +57,11 @@ CREATE TABLE IF NOT EXISTS deals_schema.deal_field_preferences (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+CREATE TABLE IF NOT EXISTS deals_schema.processed_events (
+    event_id UUID PRIMARY KEY,
+    processed_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 CREATE INDEX IF NOT EXISTS idx_deals_stage_sort ON deals_schema.deals (stage_id, sort_order) WHERE deleted_at IS NULL;
 CREATE INDEX IF NOT EXISTS idx_deals_pipeline ON deals_schema.deals (pipeline_id) WHERE deleted_at IS NULL;
 CREATE INDEX IF NOT EXISTS idx_deals_owner ON deals_schema.deals (owner_id) WHERE deleted_at IS NULL;

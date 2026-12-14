@@ -3,8 +3,12 @@
 ## 1. Общие правила и контракты
 
 - **Авторизация:** заголовок `Authorization: Bearer <jwt>`. Токен содержит `sub`, `tv` (`token_version`), `perms`, `roles`, `depts`.
-- **Ошибки:** формат FastAPI `{"detail": "Текст ошибки на русском"}` с кодами `400`, `401`, `403`, `404`, `409`, `429`.
-- **WebSocket:** подключение `ws(s)://<host>/ws?token=<jwt>`, подписка на комнаты `{"action": "subscribe", "room": "pipeline:<uuid>"}` (`deal:<uuid>`, `task:<uuid>`).
+- **Права на сделки:**
+  - `deals.edit` — создание сделок, а также редактирование, перемещение и удаление **своих** сделок (`owner_id == current_user.user_id`).
+  - `deals.edit_all` — редактирование, перемещение, переназначение `owner_id` и удаление **любых** сделок компании.
+  - В пресете `Руководитель отдела` выданы оба разрешения (`deals.edit` и `deals.edit_all`).
+- **Ошибки:** формат FastAPI `{"detail": "Текст ошибки на русском"}` с кодами `400`, `401`, `403`, `404`, `409`, `422`, `429`.
+- **WebSocket:** подключение `ws(s)://<host>/ws?token=<jwt>`, подписка на комнаты `{"action": "subscribe", "room": "pipeline:<uuid>"}` (`deal:<uuid>`, `task:<uuid>`). Подписка на комнату проверяет доступ пользователя к сущности; при отказе отправляется `{"type": "error", "detail": "...", "room": "..."}`.
 
 ---
 
@@ -21,10 +25,23 @@
 | `GET /api/auth/invites/{token}` | Проверка статуса приглашения |
 | `POST /api/auth/invites/{token}/accept` | Регистрация по приглашению и выдача JWT |
 | `GET /api/users`, `PATCH /api/users/profile` | Список сотрудников и обновление профиля |
-| `POST /api/users/{id}/deactivate` | Деактивация, рост `token_version`, расчёт преемника и событие `user_deactivated` |
+| `POST /api/users/{id}/deactivate` | Деактивация, рост `token_version`, расчёт преемника и надёжная отправка `user_deactivated` через `auth_schema.outbox_events` |
 | `GET/POST/PATCH/DELETE /api/org/departments` | Дерево отделов (`parent_id`, `head_user_id`) |
 | `GET/POST/PATCH/DELETE /api/org/roles` | Авторские роли и пресеты прав |
 | `PUT /api/org/users/{id}/assignments` | Назначение отделов и ролей сотруднику |
+
+**Пример ответа `POST /api/users/{id}/deactivate`:**
+```json
+{
+  "status": "deactivated",
+  "user_id": "uuid",
+  "successor_user_id": "uuid-or-null",
+  "event_id": "uuid",
+  "delivery_status": "delivered",
+  "transfer_status": "transferred"
+}
+```
+Возможные значения `delivery_status`: `"delivered"` (Kafka подтвердила приём) | `"queued"` (событие записано в `outbox_events` и будет доставлено ретранслятором после восстановления Kafka) | `"skipped"` (`"already_deactivated"`).
 
 ### `contacts_service` (`/api/contacts`, `/api/companies`)
 
@@ -41,27 +58,62 @@
 | Метод и путь | Назначение |
 | :--- | :--- |
 | `GET/POST /api/pipelines` | Воронки и стадии (`initial`, `normal`, `won`, `lost`) |
-| `POST/DELETE /api/pipelines/{id}/stages` | Управление промежуточными стадиями (`is_deletable = TRUE`) |
+| `POST /api/pipelines/{id}/stages` | Добавление промежуточной стадии перед терминальными |
+| `PATCH /api/pipelines/{id}/stages/{stage_id}` | Переименование или изменение цвета стадии (`{"name": "...", "color": "#..."}`) |
+| `PUT /api/pipelines/{id}/stages/reorder` | Изменение порядка стадий (`{"stage_ids": [...]}`; `initial` — первая, `won`/`lost` — в конце) |
+| `DELETE /api/pipelines/{id}/stages/{stage_id}` | Удаление промежуточной стадии (`is_deletable = TRUE`, без сделок) |
 | `GET/POST /api/deals`, `GET/PATCH/DELETE /api/deals/{id}` | Сделки (фильтры `pipeline_id`, `stage_id`, `status`, `overdue`, `q`) |
 | `POST /api/deals/check-duplicates` | Проверка совпадений по названию сделки |
 | `PATCH /api/deals/{id}/move` | Перемещение карточки на Kanban (`stage_id`, `prev_sort_order`, `next_sort_order`) |
 | `GET/PUT /api/deals/preferences/fields` | Настройка видимых необязательных полей карточки |
 
+**Обновление контактов в `PATCH /api/deals/{id}` (опциональные поля):**
+```json
+{
+  "primary_contact_id": "uuid-or-null",
+  "contact_ids": ["uuid-1", "uuid-2"]
+}
+```
+
 ### `tasks_service` (`/api/boards`, `/api/tasks`)
 
 | Метод и путь | Назначение |
 | :--- | :--- |
-| `GET/POST /api/boards`, `PUT /api/boards/{id}/members` | Общие доски задач и настройка участников |
-| `GET/POST /api/tasks`, `PATCH/DELETE /api/tasks/{id}` | Задачи (`scope=my\|role\|created`, `board_id`, `deal_id`) |
-| `POST /api/tasks/{id}/claim` | Атомарное взятие задачи авторской роли (`WHERE taken_by_user_id IS NULL`) |
+| `GET/POST /api/boards`, `PUT /api/boards/{id}/members` | Общие доски задач (`member_ids` возвращается для досок, доступных для управления; `columns` содержат `status_code`: `"open" \| "in_progress" \| "done" \| null`) |
+| `GET /api/tasks` | Выборка задач (`scope=my\|role\|created\|all`, `board_id`, `deal_id`, `status`, `limit`, `offset`) |
+| `GET /api/tasks/{id}` | Получение одной задачи с проверкой прав доступа (`403` / `404`) |
+| `POST /api/tasks`, `PATCH/DELETE /api/tasks/{id}` | Создание, обновление (синхронизация `column_id` и `status`), удаление |
+| `POST /api/tasks/{id}/claim` | Атомарное взятие задачи авторской роли (`WHERE taken_by_user_id IS NULL AND status <> 'done'`, перенос колонки в «В работе») |
+
+**Пример ответа `GET /api/tasks/{id}`:**
+```json
+{
+  "task_id": "uuid",
+  "title": "Подготовить договор",
+  "description": "",
+  "status": "in_progress",
+  "priority": "Средний",
+  "deadline_at": "2026-12-20T18:00:00+00:00",
+  "deal_id": "uuid-or-null",
+  "board_id": "uuid-or-null",
+  "column_id": "uuid-or-null",
+  "creator_id": "uuid",
+  "assignee_user_id": null,
+  "assignee_role_id": "uuid",
+  "taken_by_user_id": "uuid",
+  "sort_order": 1000,
+  "created_at": "2026-12-14T15:00:00+00:00",
+  "updated_at": "2026-12-14T15:01:00+00:00"
+}
+```
 
 ### `chat_activity_ws_service` (`/api/activities`, `/api/chats`, `/api/notifications`, `/ws`)
 
 | Метод и путь | Назначение |
 | :--- | :--- |
-| `GET /api/activities?entity_type=&entity_id=` | Лента изменений по сделке/задаче |
-| `GET/POST /api/chats/{entity_type}/{entity_id}/messages` | Сообщения отдельного чата сделки или задачи и `@упоминания` |
-| `GET /api/notifications`, `POST /api/notifications/{id}/read` | Уведомления пользователя |
+| `GET /api/activities?entity_type=&entity_id=` | Лента изменений по сделке/задаче (с проверкой доступа к объекту) |
+| `GET/POST /api/chats/{entity_type}/{entity_id}/messages` | Сообщения отдельного чата сделки/задачи и `@упоминания` (уведомление уходит только активному сотруднику с доступом к объекту) |
+| `GET /api/notifications`, `POST /api/notifications/{id}/read` | Уведомления пользователя (`payload` возвращается объектом JSON `{entity_type, entity_id, message_id}`) |
 | `WS /ws?token=<jwt>` | Real-time обновления доски, истории, чата и уведомлений |
 
 ---
@@ -93,6 +145,7 @@
 ## 4. Зафиксированные решения по открытым вопросам из `AGENTS.md` (раздел 8)
 
 1. **Источник истории:** первичная запись истории выполняется в `activity_schema.activities` консьюмером `chat_activity_ws_service` с идемпотентностью по уникальному `event_id` (`ON CONFLICT (event_id) DO NOTHING`).
-2. **Преемник при деактивации:** единый расчёт `successor_user_id` выполняется в `auth_service` по иерархии отделов (`head_user_id` -> `parent_id`) и передаётся в событии `user_deactivated`; `deals_service` и `tasks_service` переназначают только активные сделки (`closed_at IS NULL`) и незакрытые задачи (`status <> 'done'`).
-3. **Стадии сделок:** при переходе в `won`/`lost` выставляется `closed_at = now()`, при возврате в открытую стадию `closed_at = NULL`. Удаление стадии разрешено только при `is_deletable = TRUE` и отсутствии активных сделок. Перенумерация `sort_order` выполняется автоматически при `gap <= 1`.
-4. **Исполнение задачи роли:** при `assignee_role_id IS NOT NULL` и `taken_by_user_id IS NULL` задача доступна всем обладателям роли; кнопка «Взять в работу» атомарно закрепляет `taken_by_user_id`.
+2. **Недоступность Kafka:** для критичного события `user_deactivated` в `auth_service` используется **Transactional Outbox** (`auth_schema.outbox_events`) + фоновый ретранслятор, а потребители (`deals_service`, `tasks_service`) ведут таблицы `processed_events` для идемпотентной обработки по `event_id`.
+3. **Преемник при деактивации:** единый расчёт `successor_user_id` выполняется в `auth_service` по иерархии отделов (`head_user_id` -> `parent_id`) и передаётся в событии `user_deactivated`; `deals_service` и `tasks_service` переназначают только активные сделки (`closed_at IS NULL`) и незакрытые задачи (`status <> 'done'`). При отсутствии преемника возвращается `successor_user_id: null`, `transfer_status: "no_successor"`.
+4. **Стадии сделок:** при переходе в `won`/`lost` выставляется `closed_at = now()`, при возврате в открытую стадию `closed_at = NULL`. Удаление стадии разрешено только при `is_deletable = TRUE` и отсутствии активных сделок. Перенумерация `sort_order` выполняется автоматически при `gap <= 1`.
+5. **Исполнение задачи роли:** при `assignee_role_id IS NOT NULL` и `taken_by_user_id IS NULL` задача доступна всем обладателям роли; кнопка «Взять в работу» атомарно закрепляет `taken_by_user_id` и переводит задачу в `in_progress` (и в колонку «В работе» на доске).

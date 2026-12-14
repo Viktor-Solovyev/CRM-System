@@ -46,6 +46,7 @@ ROLE_PRESETS = [
         True,
         {
             "deals.view": True,
+            "deals.edit": True,
             "deals.edit_all": True,
             "pipelines.manage": True,
             "contacts.view": True,
@@ -76,6 +77,7 @@ ROLE_PRESETS = [
 config = load_config(require_pepper=True)
 database = create_database(config.database_url)
 kafka = KafkaProducerClient(config.kafka_bootstrap_servers)
+_outbox_task: Optional[asyncio.Task] = None
 
 
 async def _load_user_context(user_id: str) -> Optional[Dict[str, Any]]:
@@ -165,6 +167,13 @@ async def _seed_defaults() -> None:
                ON CONFLICT (name) DO NOTHING""",
             {"name": name, "desc": desc, "is_sys": is_sys, "perms": json.dumps(perms)},
         )
+        if name == "Руководитель отдела":
+            await database.execute(
+                """UPDATE auth_schema.roles
+                   SET permissions = CAST(:perms AS jsonb)
+                   WHERE name = 'Руководитель отдела' AND is_system = TRUE AND NOT (permissions ? 'deals.edit')""",
+                {"perms": json.dumps(perms)},
+            )
 
     existing_user = await database.fetch_one("SELECT user_id FROM auth_schema.users LIMIT 1")
     if existing_user:
@@ -214,13 +223,56 @@ async def _seed_defaults() -> None:
         )
 
 
+async def _flush_outbox_once() -> None:
+    pending = await database.fetch_all(
+        """SELECT event_id, topic, partition_key, payload
+           FROM auth_schema.outbox_events
+           WHERE status = 'pending'
+           ORDER BY created_at ASC
+           LIMIT 20"""
+    )
+    for row in pending:
+        eid = str(row["event_id"])
+        payload = row["payload"]
+        if isinstance(payload, str):
+            payload = json.loads(payload)
+        sent = await kafka.publish(row["topic"], payload, key=row["partition_key"] or None)
+        if sent:
+            await database.execute(
+                "UPDATE auth_schema.outbox_events SET status = 'sent', sent_at = now() WHERE event_id = :eid",
+                {"eid": eid},
+            )
+        else:
+            await database.execute(
+                """UPDATE auth_schema.outbox_events
+                   SET attempts = attempts + 1, last_error = 'Kafka publish failed'
+                   WHERE event_id = :eid""",
+                {"eid": eid},
+            )
+
+
+async def _outbox_relay_loop() -> None:
+    while True:
+        try:
+            await _flush_outbox_once()
+        except asyncio.CancelledError:
+            break
+        except Exception as exc:
+            print(f"[auth_service] Outbox relay error: {exc}")
+        await asyncio.sleep(5)
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    global _outbox_task
     await database.connect()
     await apply_schema_file(database, SCHEMA_PATH)
     await _seed_defaults()
     await kafka.start()
+    _outbox_task = asyncio.create_task(_outbox_relay_loop())
     yield
+    if _outbox_task:
+        _outbox_task.cancel()
     await kafka.stop()
     await database.disconnect()
 
@@ -537,54 +589,87 @@ async def deactivate_user(user_id: str, current_user: CurrentUser = Depends(get_
     )
     if not target:
         raise HTTPException(status_code=404, detail="Сотрудник не найден")
+    if not target["is_active"]:
+        return {
+            "status": "already_deactivated",
+            "user_id": user_id,
+            "successor_user_id": None,
+            "delivery_status": "skipped",
+            "transfer_status": "already_deactivated",
+        }
 
-    await database.execute(
-        """UPDATE auth_schema.users
-           SET is_active = FALSE, token_version = token_version + 1
-           WHERE user_id = :uid""",
-        {"uid": user_id},
-    )
-
-    dept_rows = await database.fetch_all(
-        "SELECT department_id, parent_id, head_user_id FROM auth_schema.departments"
-    )
-    departments_by_id = {
-        str(r["department_id"]): DepartmentNode(
-            department_id=str(r["department_id"]),
-            parent_id=str(r["parent_id"]) if r["parent_id"] else None,
-            head_user_id=str(r["head_user_id"]) if r["head_user_id"] else None,
+    async with database.transaction():
+        await database.execute(
+            """UPDATE auth_schema.users
+               SET is_active = FALSE, token_version = token_version + 1
+               WHERE user_id = :uid""",
+            {"uid": user_id},
         )
-        for r in dept_rows
+
+        dept_rows = await database.fetch_all(
+            "SELECT department_id, parent_id, head_user_id FROM auth_schema.departments"
+        )
+        departments_by_id = {
+            str(r["department_id"]): DepartmentNode(
+                department_id=str(r["department_id"]),
+                parent_id=str(r["parent_id"]) if r["parent_id"] else None,
+                head_user_id=str(r["head_user_id"]) if r["head_user_id"] else None,
+            )
+            for r in dept_rows
+        }
+        user_depts = await database.fetch_all(
+            "SELECT department_id FROM auth_schema.user_departments WHERE user_id = :uid",
+            {"uid": user_id},
+        )
+        active_rows = await database.fetch_all(
+            "SELECT user_id FROM auth_schema.users WHERE is_active = TRUE"
+        )
+        active_ids = {str(r["user_id"]) for r in active_rows}
+
+        successor_id = resolve_hierarchy_successor(
+            deactivated_user_id=user_id,
+            user_department_ids=[str(r["department_id"]) for r in user_depts],
+            departments_by_id=departments_by_id,
+            active_user_ids=active_ids,
+        )
+
+        event = build_event_envelope(
+            event_type="user_deactivated",
+            entity_type="user",
+            entity_id=user_id,
+            actor_id=current_user.user_id,
+            payload={
+                "deactivated_user_id": user_id,
+                "deactivated_user_name": target["full_name"],
+                "successor_user_id": successor_id,
+            },
+        )
+        await database.execute(
+            """INSERT INTO auth_schema.outbox_events (event_id, topic, partition_key, payload, status)
+               VALUES (:eid, 'crm.users.events', :pkey, CAST(:payload AS jsonb), 'pending')""",
+            {"eid": event["event_id"], "pkey": user_id, "payload": json.dumps(event)},
+        )
+
+    delivered = await kafka.publish("crm.users.events", event, key=user_id)
+    if delivered:
+        await database.execute(
+            "UPDATE auth_schema.outbox_events SET status = 'sent', sent_at = now() WHERE event_id = :eid",
+            {"eid": event["event_id"]},
+        )
+    else:
+        await database.execute(
+            "UPDATE auth_schema.outbox_events SET attempts = attempts + 1, last_error = 'Immediate Kafka publish failed' WHERE event_id = :eid",
+            {"eid": event["event_id"]},
+        )
+
+    return {
+        "status": "deactivated",
+        "user_id": user_id,
+        "successor_user_id": successor_id,
+        "event_id": event["event_id"],
+        "delivery_status": "delivered" if delivered else "queued",
+        "transfer_status": "transferred" if successor_id else "no_successor",
     }
-    user_depts = await database.fetch_all(
-        "SELECT department_id FROM auth_schema.user_departments WHERE user_id = :uid",
-        {"uid": user_id},
-    )
-    active_rows = await database.fetch_all(
-        "SELECT user_id FROM auth_schema.users WHERE is_active = TRUE"
-    )
-    active_ids = {str(r["user_id"]) for r in active_rows}
-
-    successor_id = resolve_hierarchy_successor(
-        deactivated_user_id=user_id,
-        user_department_ids=[str(r["department_id"]) for r in user_depts],
-        departments_by_id=departments_by_id,
-        active_user_ids=active_ids,
-    )
-
-    event = build_event_envelope(
-        event_type="user_deactivated",
-        entity_type="user",
-        entity_id=user_id,
-        actor_id=current_user.user_id,
-        payload={
-            "deactivated_user_id": user_id,
-            "deactivated_user_name": target["full_name"],
-            "successor_user_id": successor_id,
-        },
-    )
-    await kafka.publish("crm.users.events", event, key=user_id)
-    return {"status": "deactivated", "user_id": user_id, "successor_user_id": successor_id}
 
 
 @app.get("/api/org/departments")

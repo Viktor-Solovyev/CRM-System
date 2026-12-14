@@ -1,11 +1,14 @@
 import asyncio
 import json
+import os
 import uuid
 from contextlib import asynccontextmanager
+from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Tuple
 
-from fastapi import Depends, FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
+import httpx
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
@@ -15,10 +18,73 @@ from microservices.shared.health import create_health_router
 from microservices.shared.security import CurrentUser, decode_access_token, make_auth_dependency
 
 SCHEMA_PATH = Path(__file__).parent / "schema.sql"
+AUTH_SERVICE_URL = os.getenv("AUTH_SERVICE_URL", "http://auth-service:8000").strip()
+DEALS_SERVICE_URL = os.getenv("DEALS_SERVICE_URL", "http://deals-service:8000").strip()
+TASKS_SERVICE_URL = os.getenv("TASKS_SERVICE_URL", "http://tasks-service:8000").strip()
+
 config = load_config()
 database = create_database(config.database_url)
 get_current_user = make_auth_dependency(config.jwt_secret_key, config.jwt_algorithm)
 _consumer_task: Optional[asyncio.Task] = None
+
+
+def _to_json_dict(val: Any) -> Dict[str, Any]:
+    if isinstance(val, dict):
+        return val
+    if isinstance(val, str):
+        try:
+            parsed = json.loads(val)
+            return parsed if isinstance(parsed, dict) else {}
+        except Exception:
+            return {}
+    return {}
+
+
+def _to_json_list(val: Any) -> List[Any]:
+    if isinstance(val, list):
+        return val
+    if isinstance(val, str):
+        try:
+            parsed = json.loads(val)
+            return parsed if isinstance(parsed, list) else []
+        except Exception:
+            return []
+    return []
+
+
+def _serialize_dt(val: Any) -> Any:
+    return val.isoformat() if isinstance(val, datetime) else val
+
+
+def serialize_chat_message(row: Any) -> Dict[str, Any]:
+    d = dict(row)
+    d["message_id"] = str(d["message_id"])
+    d["chat_id"] = str(d["chat_id"])
+    d["author_id"] = str(d["author_id"])
+    d["mentions"] = [str(m) for m in _to_json_list(d.get("mentions"))]
+    d["created_at"] = _serialize_dt(d.get("created_at"))
+    return d
+
+
+def serialize_notification(row: Any) -> Dict[str, Any]:
+    d = dict(row)
+    d["notification_id"] = str(d["notification_id"])
+    if d.get("user_id") is not None:
+        d["user_id"] = str(d["user_id"])
+    d["payload"] = _to_json_dict(d.get("payload"))
+    d["created_at"] = _serialize_dt(d.get("created_at"))
+    return d
+
+
+def serialize_activity(row: Any) -> Dict[str, Any]:
+    d = dict(row)
+    d["activity_id"] = str(d["activity_id"])
+    d["entity_id"] = str(d["entity_id"])
+    if d.get("author_id") is not None:
+        d["author_id"] = str(d["author_id"])
+    d["payload"] = _to_json_dict(d.get("payload"))
+    d["created_at"] = _serialize_dt(d.get("created_at"))
+    return d
 
 
 class ConnectionManager:
@@ -28,11 +94,13 @@ class ConnectionManager:
         self.user_sockets: Dict[str, Set[WebSocket]] = {}
         self.room_sockets: Dict[str, Set[WebSocket]] = {}
         self.socket_rooms: Dict[WebSocket, Set[str]] = {}
+        self.socket_users: Dict[WebSocket, str] = {}
 
     async def connect(self, websocket: WebSocket, user_id: str) -> None:
         await websocket.accept()
         self.user_sockets.setdefault(user_id, set()).add(websocket)
         self.socket_rooms[websocket] = set()
+        self.socket_users[websocket] = user_id
 
     def disconnect(self, websocket: WebSocket, user_id: str) -> None:
         if user_id in self.user_sockets:
@@ -44,27 +112,150 @@ class ConnectionManager:
                 self.room_sockets[room].discard(websocket)
                 if not self.room_sockets[room]:
                     del self.room_sockets[room]
+        self.socket_users.pop(websocket, None)
 
     def subscribe(self, websocket: WebSocket, room: str) -> None:
         self.room_sockets.setdefault(room, set()).add(websocket)
         self.socket_rooms.setdefault(websocket, set()).add(room)
 
+    async def _safe_send(self, ws: WebSocket, message: Dict[str, Any], target_label: str) -> None:
+        try:
+            normalized = json.loads(json.dumps(message, default=str))
+            await ws.send_json(normalized)
+        except Exception as exc:
+            print(f"[chat_activity_ws_service] WebSocket send failed ({target_label}): {exc}")
+            uid = self.socket_users.get(ws)
+            if uid:
+                self.disconnect(ws, uid)
+
     async def send_to_user(self, user_id: str, message: Dict[str, Any]) -> None:
         for ws in list(self.user_sockets.get(user_id, set())):
-            try:
-                await ws.send_json(message)
-            except Exception:
-                pass
+            await self._safe_send(ws, message, f"user:{user_id}")
 
     async def send_to_room(self, room: str, message: Dict[str, Any]) -> None:
         for ws in list(self.room_sockets.get(room, set())):
-            try:
-                await ws.send_json(message)
-            except Exception:
-                pass
+            await self._safe_send(ws, message, room)
 
 
 manager = ConnectionManager()
+
+
+async def _verify_token_active(token: str) -> Optional[Dict[str, Any]]:
+    payload = decode_access_token(token, config.jwt_secret_key, config.jwt_algorithm)
+    if not payload or not payload.get("sub"):
+        return None
+    if AUTH_SERVICE_URL:
+        try:
+            async with httpx.AsyncClient(timeout=3.0) as client:
+                resp = await client.get(
+                    f"{AUTH_SERVICE_URL}/api/auth/me",
+                    headers={"Authorization": f"Bearer {token}"},
+                )
+            if resp.status_code != 200:
+                return None
+        except httpx.HTTPError:
+            pass
+    return payload
+
+
+async def _authorize_entity_access(entity_type: str, entity_id: str, authorization: Optional[str]) -> Tuple[bool, int, str]:
+    try:
+        uuid.UUID(entity_id)
+    except ValueError:
+        return False, 404, "Объект не найден"
+
+    if entity_type == "deal":
+        if not DEALS_SERVICE_URL or not authorization:
+            return True, 200, ""
+        url = f"{DEALS_SERVICE_URL}/api/deals/{entity_id}"
+    elif entity_type == "task":
+        if not TASKS_SERVICE_URL or not authorization:
+            return True, 200, ""
+        url = f"{TASKS_SERVICE_URL}/api/tasks/{entity_id}"
+    elif entity_type == "pipeline":
+        if not DEALS_SERVICE_URL or not authorization:
+            return True, 200, ""
+        try:
+            async with httpx.AsyncClient(timeout=3.0) as client:
+                resp = await client.get(
+                    f"{DEALS_SERVICE_URL}/api/pipelines",
+                    headers={"Authorization": authorization},
+                )
+            if resp.status_code != 200:
+                return False, resp.status_code, "Нет доступа к воронке"
+            items = resp.json().get("items") or []
+            if not any(str(p.get("pipeline_id")) == entity_id for p in items):
+                return False, 404, "Воронка не найдена"
+            return True, 200, ""
+        except httpx.HTTPError:
+            return False, 503, "Сервис сделок недоступен"
+    else:
+        return False, 400, "Неподдерживаемый тип сущности"
+
+    try:
+        async with httpx.AsyncClient(timeout=3.0) as client:
+            resp = await client.get(url, headers={"Authorization": authorization})
+    except httpx.HTTPError:
+        return False, 503, "Сервис-владелец временно недоступен"
+
+    if resp.status_code == 200:
+        return True, 200, ""
+    if resp.status_code == 404:
+        return False, 404, "Объект не найден"
+    if resp.status_code == 403:
+        return False, 403, "Нет доступа к объекту"
+    if resp.status_code == 401:
+        return False, 401, "Требуется авторизация"
+    return False, 502, "Ошибка проверки доступа"
+
+
+async def _ensure_entity_access(entity_type: str, entity_id: str, authorization: Optional[str]) -> None:
+    allowed, status_code, detail = await _authorize_entity_access(entity_type, entity_id, authorization)
+    if not allowed:
+        raise HTTPException(status_code=status_code, detail=detail)
+
+
+async def _filter_accessible_mention_users(
+    entity_type: str,
+    entity_id: str,
+    candidate_ids: List[str],
+    sender_id: str,
+    authorization: Optional[str],
+) -> List[str]:
+    clean_ids = [uid for uid in dict.fromkeys(candidate_ids) if uid and uid != sender_id]
+    if not clean_ids or not AUTH_SERVICE_URL or not authorization:
+        return clean_ids
+
+    try:
+        async with httpx.AsyncClient(timeout=3.0) as client:
+            users_resp = await client.get(
+                f"{AUTH_SERVICE_URL}/api/users",
+                headers={"Authorization": authorization},
+            )
+            if users_resp.status_code != 200:
+                return clean_ids
+            users_by_id = {u["user_id"]: u for u in (users_resp.json().get("items") or [])}
+
+            allowed_ids: List[str] = []
+            required_perm = "deals.view" if entity_type == "deal" else "tasks.view"
+            for uid in clean_ids:
+                u = users_by_id.get(uid)
+                if not u or not u.get("is_active", False):
+                    continue
+                perms = u.get("permissions") or {}
+                if not (perms.get("*") or perms.get(required_perm)):
+                    continue
+                if entity_type == "task" and TASKS_SERVICE_URL:
+                    acc = await client.get(
+                        f"{TASKS_SERVICE_URL}/api/tasks/{entity_id}/access/{uid}",
+                        headers={"Authorization": authorization},
+                    )
+                    if acc.status_code == 200 and not acc.json().get("allowed", False):
+                        continue
+                allowed_ids.append(uid)
+            return allowed_ids
+    except httpx.HTTPError:
+        return clean_ids
 
 
 async def _kafka_consumer_loop() -> None:
@@ -168,21 +359,32 @@ class MessageCreate(BaseModel):
 
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(default=None)):
-    payload = decode_access_token(token, config.jwt_secret_key, config.jwt_algorithm) if token else None
+    payload = await _verify_token_active(token) if token else None
     if not payload or not payload.get("sub"):
         await websocket.close(code=1008)
         return
 
     user_id = str(payload["sub"])
+    auth_header = f"Bearer {token}"
     await manager.connect(websocket, user_id)
     try:
         while True:
             data = await websocket.receive_json()
             if data.get("action") == "subscribe" and isinstance(data.get("room"), str):
-                manager.subscribe(websocket, data["room"][:120])
+                room = data["room"][:120]
+                if ":" not in room:
+                    await manager._safe_send(websocket, {"type": "error", "detail": "Неверный формат комнаты", "room": room}, room)
+                    continue
+                room_type, room_entity_id = room.split(":", 1)
+                allowed, _code, detail = await _authorize_entity_access(room_type, room_entity_id, auth_header)
+                if not allowed:
+                    await manager._safe_send(websocket, {"type": "error", "detail": detail, "room": room}, room)
+                    continue
+                manager.subscribe(websocket, room)
     except WebSocketDisconnect:
         manager.disconnect(websocket, user_id)
-    except Exception:
+    except Exception as exc:
+        print(f"[chat_activity_ws_service] WebSocket session closed ({user_id}): {exc}")
         manager.disconnect(websocket, user_id)
 
 
@@ -191,8 +393,11 @@ async def list_activities(
     entity_type: str,
     entity_id: str,
     limit: int = Query(default=50, ge=1, le=100),
+    authorization: Optional[str] = Header(None),
     current_user: CurrentUser = Depends(get_current_user),
 ):
+    if entity_type in ("deal", "task"):
+        await _ensure_entity_access(entity_type, entity_id, authorization)
     rows = await database.fetch_all(
         """SELECT activity_id, entity_type, entity_id, event_type, payload, author_id, created_at
            FROM activity_schema.activities
@@ -201,13 +406,7 @@ async def list_activities(
            LIMIT :limit""",
         {"etype": entity_type, "eid": entity_id, "limit": limit},
     )
-    items = []
-    for r in rows:
-        d = dict(r)
-        if isinstance(d["payload"], str):
-            d["payload"] = json.loads(d["payload"])
-        items.append(d)
-    return {"items": items}
+    return {"items": [serialize_activity(r) for r in rows]}
 
 
 async def _get_or_create_chat_id(entity_type: str, entity_id: str) -> str:
@@ -231,8 +430,12 @@ async def list_chat_messages(
     entity_type: str,
     entity_id: str,
     limit: int = Query(default=100, ge=1, le=100),
+    authorization: Optional[str] = Header(None),
     current_user: CurrentUser = Depends(get_current_user),
 ):
+    if entity_type not in ("deal", "task"):
+        raise HTTPException(status_code=400, detail="Чат поддерживается только для deal или task")
+    await _ensure_entity_access(entity_type, entity_id, authorization)
     chat_id = await _get_or_create_chat_id(entity_type, entity_id)
     rows = await database.fetch_all(
         """SELECT message_id, chat_id, author_id, author_name, body, mentions, created_at
@@ -242,7 +445,7 @@ async def list_chat_messages(
            LIMIT :limit""",
         {"cid": chat_id, "limit": limit},
     )
-    return {"chat_id": chat_id, "items": [dict(r) for r in rows]}
+    return {"chat_id": chat_id, "items": [serialize_chat_message(r) for r in rows]}
 
 
 @app.post("/api/chats/{entity_type}/{entity_id}/messages", status_code=201)
@@ -250,9 +453,17 @@ async def post_chat_message(
     entity_type: str,
     entity_id: str,
     body: MessageCreate,
+    authorization: Optional[str] = Header(None),
     current_user: CurrentUser = Depends(get_current_user),
 ):
+    if entity_type not in ("deal", "task"):
+        raise HTTPException(status_code=400, detail="Чат поддерживается только для deal или task")
+    await _ensure_entity_access(entity_type, entity_id, authorization)
     chat_id = await _get_or_create_chat_id(entity_type, entity_id)
+    allowed_mentions = await _filter_accessible_mention_users(
+        entity_type, entity_id, body.mention_user_ids, current_user.user_id, authorization
+    )
+
     msg_id = str(uuid.uuid4())
     await database.execute(
         """INSERT INTO activity_schema.chat_messages (message_id, chat_id, author_id, author_name, body, mentions)
@@ -263,20 +474,18 @@ async def post_chat_message(
             "aid": current_user.user_id,
             "aname": current_user.full_name,
             "body": body.body.strip(),
-            "mentions": json.dumps(body.mention_user_ids),
+            "mentions": json.dumps(allowed_mentions),
         },
     )
     row = await database.fetch_one("SELECT * FROM activity_schema.chat_messages WHERE message_id = :mid", {"mid": msg_id})
-    msg_data = dict(row)
+    msg_data = serialize_chat_message(row)
 
     await manager.send_to_room(
         f"{entity_type}:{entity_id}",
         {"type": "chat_message", "entity_type": entity_type, "entity_id": entity_id, "message": msg_data},
     )
 
-    for uid in set(body.mention_user_ids):
-        if uid == current_user.user_id:
-            continue
+    for uid in allowed_mentions:
         nid = str(uuid.uuid4())
         title = f"{current_user.full_name} упомянул вас в чате"
         payload = {"entity_type": entity_type, "entity_id": entity_id, "message_id": msg_id}
@@ -285,7 +494,10 @@ async def post_chat_message(
                VALUES (:nid, :uid, 'mention', :title, CAST(:payload AS jsonb))""",
             {"nid": nid, "uid": uid, "title": title, "payload": json.dumps(payload)},
         )
-        await manager.send_to_user(uid, {"type": "notification", "notification_id": nid, "title": title, "payload": payload})
+        await manager.send_to_user(
+            uid,
+            {"type": "notification", "notification_id": nid, "title": title, "payload": payload},
+        )
 
     return msg_data
 
@@ -300,7 +512,7 @@ async def list_notifications(current_user: CurrentUser = Depends(get_current_use
            LIMIT 50""",
         {"uid": current_user.user_id},
     )
-    return {"items": [dict(r) for r in rows]}
+    return {"items": [serialize_notification(r) for r in rows]}
 
 
 @app.post("/api/notifications/{notification_id}/read")

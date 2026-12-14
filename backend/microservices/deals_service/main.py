@@ -50,6 +50,30 @@ async def _seed_default_pipeline() -> None:
         )
 
 
+async def _process_user_deactivated_event(event: Dict[str, Any]) -> None:
+    event_id = event.get("event_id")
+    payload = event.get("payload") or {}
+    deactivated_id = payload.get("deactivated_user_id")
+    successor_id = payload.get("successor_user_id")
+    if not event_id or not deactivated_id:
+        return
+    async with database.transaction():
+        inserted = await database.fetch_one(
+            """INSERT INTO deals_schema.processed_events (event_id)
+               VALUES (:eid) ON CONFLICT (event_id) DO NOTHING RETURNING event_id""",
+            {"eid": event_id},
+        )
+        if not inserted:
+            return
+        if successor_id:
+            await database.execute(
+                """UPDATE deals_schema.deals
+                   SET owner_id = :succ, updated_at = now()
+                   WHERE owner_id = :old AND closed_at IS NULL AND deleted_at IS NULL""",
+                {"succ": successor_id, "old": deactivated_id},
+            )
+
+
 async def _user_events_consumer() -> None:
     if not config.kafka_bootstrap_servers:
         return
@@ -69,16 +93,7 @@ async def _user_events_consumer() -> None:
             async for msg in consumer:
                 event = msg.value or {}
                 if event.get("event_type") == "user_deactivated":
-                    payload = event.get("payload") or {}
-                    deactivated_id = payload.get("deactivated_user_id")
-                    successor_id = payload.get("successor_user_id")
-                    if deactivated_id and successor_id:
-                        await database.execute(
-                            """UPDATE deals_schema.deals
-                               SET owner_id = :succ, updated_at = now()
-                               WHERE owner_id = :old AND closed_at IS NULL AND deleted_at IS NULL""",
-                            {"succ": successor_id, "old": deactivated_id},
-                        )
+                    await _process_user_deactivated_event(event)
         except asyncio.CancelledError:
             break
         except Exception as exc:
@@ -161,6 +176,30 @@ class DealUpdate(BaseModel):
     contract_url: Optional[str] = Field(default=None, max_length=1000)
     deadline_at: Optional[datetime] = None
     expected_close_date: Optional[date] = None
+    primary_contact_id: Optional[str] = None
+    contact_ids: Optional[List[str]] = None
+
+
+class StageUpdate(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=120)
+    color: Optional[str] = Field(default=None, max_length=16)
+
+
+class StageReorderRequest(BaseModel):
+    stage_ids: List[str]
+
+
+def _require_deal_create(user: CurrentUser) -> None:
+    if not (user.can("deals.edit") or user.can("deals.edit_all")):
+        raise HTTPException(status_code=403, detail="Недостаточно прав (deals.edit)")
+
+
+def _require_deal_modify(user: CurrentUser, deal_owner_id: str) -> None:
+    if user.can("deals.edit_all"):
+        return
+    require_permission(user, "deals.edit")
+    if str(deal_owner_id) != user.user_id:
+        raise HTTPException(status_code=403, detail="Редактировать чужую сделку можно только с правом deals.edit_all")
 
 
 class DealMoveRequest(BaseModel):
@@ -239,6 +278,66 @@ async def add_stage(pipeline_id: str, body: StageInput, current_user: CurrentUse
             {"sid": sid, "pid": pipeline_id, "name": body.name.strip(), "pos": insert_pos, "color": body.color},
         )
     return {"stage_id": sid, "pipeline_id": pipeline_id, "name": body.name.strip(), "position": insert_pos}
+
+
+@app.patch("/api/pipelines/{pipeline_id}/stages/{stage_id}")
+async def update_stage(pipeline_id: str, stage_id: str, body: StageUpdate, current_user: CurrentUser = Depends(get_current_user)):
+    require_permission(current_user, "pipelines.manage")
+    stage = await database.fetch_one(
+        "SELECT * FROM deals_schema.pipeline_stages WHERE stage_id = :sid AND pipeline_id = :pid",
+        {"sid": stage_id, "pid": pipeline_id},
+    )
+    if not stage:
+        raise HTTPException(status_code=404, detail="Стадия не найдена")
+    updates = []
+    params: Dict[str, Any] = {"sid": stage_id}
+    if body.name is not None:
+        updates.append("name = :name")
+        params["name"] = body.name.strip()
+    if body.color is not None:
+        updates.append("color = :color")
+        params["color"] = body.color.strip()
+    if updates:
+        await database.execute(
+            f"UPDATE deals_schema.pipeline_stages SET {', '.join(updates)} WHERE stage_id = :sid",
+            params,
+        )
+    updated = await database.fetch_one("SELECT * FROM deals_schema.pipeline_stages WHERE stage_id = :sid", {"sid": stage_id})
+    return dict(updated)
+
+
+@app.put("/api/pipelines/{pipeline_id}/stages/reorder")
+async def reorder_stages(pipeline_id: str, body: StageReorderRequest, current_user: CurrentUser = Depends(get_current_user)):
+    require_permission(current_user, "pipelines.manage")
+    rows = await database.fetch_all(
+        "SELECT stage_id, stage_kind FROM deals_schema.pipeline_stages WHERE pipeline_id = :pid",
+        {"pid": pipeline_id},
+    )
+    if not rows:
+        raise HTTPException(status_code=404, detail="Воронка не найдена")
+    kind_by_id = {str(r["stage_id"]): r["stage_kind"] for r in rows}
+    if set(body.stage_ids) != set(kind_by_id.keys()) or len(body.stage_ids) != len(kind_by_id):
+        raise HTTPException(status_code=400, detail="Передайте полный список stage_ids воронки без дублей")
+    if kind_by_id[body.stage_ids[0]] != "initial":
+        raise HTTPException(status_code=400, detail="Начальная стадия должна оставаться первой")
+    seen_terminal = False
+    for sid in body.stage_ids:
+        k = kind_by_id[sid]
+        if k in ("won", "lost"):
+            seen_terminal = True
+        elif seen_terminal:
+            raise HTTPException(status_code=400, detail="Промежуточные стадии должны идти до финальных (won/lost)")
+    async with database.transaction():
+        for pos, sid in enumerate(body.stage_ids, start=1):
+            await database.execute(
+                "UPDATE deals_schema.pipeline_stages SET position = :pos WHERE stage_id = :sid",
+                {"pos": pos, "sid": sid},
+            )
+    updated = await database.fetch_all(
+        "SELECT * FROM deals_schema.pipeline_stages WHERE pipeline_id = :pid ORDER BY position",
+        {"pid": pipeline_id},
+    )
+    return {"items": [dict(r) for r in updated]}
 
 
 @app.delete("/api/pipelines/{pipeline_id}/stages/{stage_id}")
@@ -333,7 +432,7 @@ async def check_deal_duplicates(body: DealDuplicateCheck, current_user: CurrentU
 
 @app.post("/api/deals", status_code=201)
 async def create_deal(body: DealCreate, current_user: CurrentUser = Depends(get_current_user)):
-    require_permission(current_user, "deals.edit")
+    _require_deal_create(current_user)
 
     pipeline_id = body.pipeline_id
     if not pipeline_id:
@@ -487,33 +586,74 @@ async def get_deal(deal_id: str, current_user: CurrentUser = Depends(get_current
     )
     res = dict(row)
     res["amount"] = str(res["amount"])
-    res["contacts"] = [dict(c) for c in contacts]
+    res["contacts"] = [
+        {"contact_id": str(c["contact_id"]), "is_primary": c["is_primary"], "role_in_deal": c["role_in_deal"]}
+        for c in contacts
+    ]
     return res
 
 
 @app.patch("/api/deals/{deal_id}")
 async def update_deal(deal_id: str, body: DealUpdate, current_user: CurrentUser = Depends(get_current_user)):
-    require_permission(current_user, "deals.edit")
     existing = await database.fetch_one(
         "SELECT * FROM deals_schema.deals WHERE deal_id = :did AND deleted_at IS NULL",
         {"did": deal_id},
     )
     if not existing:
         raise HTTPException(status_code=404, detail="Сделка не найдена")
+    _require_deal_modify(current_user, str(existing["owner_id"]))
+
+    if body.owner_id is not None and body.owner_id != str(existing["owner_id"]) and not current_user.can("deals.edit_all"):
+        raise HTTPException(status_code=403, detail="Переназначать ответственного можно только с правом deals.edit_all")
+
+    payload_data = body.model_dump(exclude_unset=True)
+    primary_contact_id_set = "primary_contact_id" in payload_data
+    contact_ids_set = "contact_ids" in payload_data
+    primary_contact_id = payload_data.pop("primary_contact_id", None)
+    contact_ids = payload_data.pop("contact_ids", None)
 
     updates = []
     params: Dict[str, Any] = {"did": deal_id}
     changed_fields: Dict[str, Any] = {}
-    for field_name, value in body.model_dump(exclude_unset=True).items():
+    for field_name, value in payload_data.items():
         updates.append(f"{field_name} = :{field_name}")
         params[field_name] = value.strip() if isinstance(value, str) else value
         changed_fields[field_name] = str(value) if isinstance(value, (Decimal, date, datetime)) else value
 
-    if updates:
-        await database.execute(
-            f"UPDATE deals_schema.deals SET {', '.join(updates)}, updated_at = now() WHERE deal_id = :did",
-            params,
-        )
+    async with database.transaction():
+        if updates:
+            await database.execute(
+                f"UPDATE deals_schema.deals SET {', '.join(updates)}, updated_at = now() WHERE deal_id = :did",
+                params,
+            )
+        if primary_contact_id_set:
+            await database.execute(
+                "UPDATE deals_schema.deal_contacts SET is_primary = FALSE WHERE deal_id = :did",
+                {"did": deal_id},
+            )
+            if primary_contact_id:
+                await database.execute(
+                    """INSERT INTO deals_schema.deal_contacts (deal_id, contact_id, is_primary)
+                       VALUES (:did, :cid, TRUE)
+                       ON CONFLICT (deal_id, contact_id) DO UPDATE SET is_primary = TRUE""",
+                    {"did": deal_id, "cid": primary_contact_id},
+                )
+            changed_fields["primary_contact_id"] = primary_contact_id
+        if contact_ids_set and contact_ids is not None:
+            await database.execute(
+                "DELETE FROM deals_schema.deal_contacts WHERE deal_id = :did AND is_primary = FALSE",
+                {"did": deal_id},
+            )
+            for cid in contact_ids:
+                if cid and cid != primary_contact_id:
+                    await database.execute(
+                        """INSERT INTO deals_schema.deal_contacts (deal_id, contact_id, is_primary)
+                           VALUES (:did, :cid, FALSE) ON CONFLICT DO NOTHING""",
+                        {"did": deal_id, "cid": cid},
+                    )
+            changed_fields["contact_ids"] = contact_ids
+
+    if changed_fields:
         await kafka.publish(
             "crm.deals.events",
             build_event_envelope(
@@ -530,9 +670,8 @@ async def update_deal(deal_id: str, body: DealUpdate, current_user: CurrentUser 
 
 @app.patch("/api/deals/{deal_id}/move")
 async def move_deal(deal_id: str, body: DealMoveRequest, current_user: CurrentUser = Depends(get_current_user)):
-    require_permission(current_user, "deals.edit")
     deal = await database.fetch_one(
-        """SELECT d.deal_id, d.title, d.pipeline_id, d.stage_id, s.name AS from_stage_name
+        """SELECT d.deal_id, d.title, d.owner_id, d.pipeline_id, d.stage_id, s.name AS from_stage_name
            FROM deals_schema.deals d
            JOIN deals_schema.pipeline_stages s ON s.stage_id = d.stage_id
            WHERE d.deal_id = :did AND d.deleted_at IS NULL""",
@@ -540,6 +679,7 @@ async def move_deal(deal_id: str, body: DealMoveRequest, current_user: CurrentUs
     )
     if not deal:
         raise HTTPException(status_code=404, detail="Сделка не найдена")
+    _require_deal_modify(current_user, str(deal["owner_id"]))
 
     target_stage = await database.fetch_one(
         "SELECT stage_id, name, stage_kind FROM deals_schema.pipeline_stages WHERE stage_id = :sid AND pipeline_id = :pid",
@@ -598,7 +738,13 @@ async def move_deal(deal_id: str, body: DealMoveRequest, current_user: CurrentUs
 
 @app.delete("/api/deals/{deal_id}")
 async def delete_deal(deal_id: str, current_user: CurrentUser = Depends(get_current_user)):
-    require_permission(current_user, "deals.edit")
+    existing = await database.fetch_one(
+        "SELECT owner_id FROM deals_schema.deals WHERE deal_id = :did AND deleted_at IS NULL",
+        {"did": deal_id},
+    )
+    if not existing:
+        raise HTTPException(status_code=404, detail="Сделка не найдена")
+    _require_deal_modify(current_user, str(existing["owner_id"]))
     await database.execute(
         "UPDATE deals_schema.deals SET deleted_at = now() WHERE deal_id = :did AND deleted_at IS NULL",
         {"did": deal_id},
