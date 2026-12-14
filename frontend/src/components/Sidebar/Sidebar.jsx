@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { can } from "../../api/client";
 import Avatar from "../Avatar/Avatar";
 import Icon from "../Icon/Icon";
 import "./Sidebar.css";
@@ -34,6 +35,7 @@ export default function Sidebar({
       onClick={onClick}
       title={collapsed ? label : undefined}
       aria-label={label}
+      aria-current={active ? "page" : undefined}
     >
       {icon}
       {!collapsed && <span className="nav-label">{label}</span>}
@@ -60,11 +62,11 @@ export default function Sidebar({
       </div>
 
       <nav className="sidebar-nav">
-        {navItem(currentRoute === "deals", "Воронки сделок", <Icon name="deals" />, () => onNavigate("deals"))}
-        {navItem(currentRoute === "all-deals", "Все сделки", <Icon name="list" />, () => onNavigate("all-deals"))}
+        {can(currentUser, "deals.view") && navItem(currentRoute === "deals", "Воронки сделок", <Icon name="deals" />, () => onNavigate("deals"))}
+        {can(currentUser, "deals.view") && navItem(currentRoute === "all-deals", "Все сделки", <Icon name="list" />, () => onNavigate("all-deals"))}
 
         {/* Вкладка Задачи раскрывается в подвкладки */}
-        {navItem(
+        {can(currentUser, "tasks.view") && navItem(
           currentRoute.startsWith("tasks"),
           "Задачи",
           <Icon name="tasks" />,
@@ -77,16 +79,16 @@ export default function Sidebar({
           },
           <Icon name={tasksExpanded ? "chevronDown" : "chevronRight"} size={14} />,
         )}
-        {!collapsed && tasksExpanded && (
+        {can(currentUser, "tasks.view") && !collapsed && tasksExpanded && (
           <div className="nav-sublist">
             {navItem(currentRoute === "tasks-my", "Мои задачи", null, () => onNavigate("tasks-my"), null, true)}
             {navItem(currentRoute === "tasks-boards", "Общие задачи", null, () => onNavigate("tasks-boards"), null, true)}
-            {navItem(currentRoute === "tasks-new", "Создать задачу", null, () => onNavigate("tasks-new"), null, true)}
+            {can(currentUser, "tasks.create") && navItem(currentRoute === "tasks-new", "Создать задачу", null, () => onNavigate("tasks-new"), null, true)}
           </div>
         )}
 
-        {navItem(currentRoute === "contacts", "Клиенты", <Icon name="contacts" />, () => onNavigate("contacts"))}
-        {navItem(currentRoute === "companies", "Организации", <Icon name="building" />, () => onNavigate("companies"))}
+        {can(currentUser, "contacts.view") && navItem(currentRoute === "contacts", "Клиенты", <Icon name="contacts" />, () => onNavigate("contacts"))}
+        {can(currentUser, "contacts.view") && navItem(currentRoute === "companies", "Организации", <Icon name="building" />, () => onNavigate("companies"))}
         {navItem(currentRoute === "company", "Компания", <Icon name="users" />, () => onNavigate("company"))}
 
         {pipelines.length > 0 && (

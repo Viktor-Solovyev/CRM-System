@@ -1,0 +1,273 @@
+export function crmFixture() {
+  const permission = { "deals.view": true, "deals.edit": true, "contacts.view": true, "contacts.edit": true, "tasks.view": true, "tasks.create": true };
+  const admin = { user_id: "admin", full_name: "Демо Администратор", email: "admin@demo.example", is_active: true, permissions: { "*": true }, role_ids: ["manager"], roles: [], departments: [] };
+  const staff = { user_id: "staff", full_name: "Демо Менеджер", email: "staff@demo.example", is_active: true, permissions: permission, role_ids: ["manager"], roles: [], departments: [] };
+  const data = {
+    users: [admin, staff],
+    roles: [
+      { role_id: "manager", name: "Менеджер", is_system: true, permissions: permission },
+      { role_id: "lawyer", name: "Юрист", is_system: false, permissions: { "tasks.view": true } },
+    ],
+    departments: [{ department_id: "sales", name: "Продажи" }, { department_id: "support", name: "Поддержка" }],
+    pipelines: [{
+      pipeline_id: "sales-pipe",
+      name: "Основная воронка",
+      stages: [
+        { stage_id: "new", name: "Новая", stage_kind: "initial" },
+        { stage_id: "won", name: "Успех", stage_kind: "won" },
+        { stage_id: "lost", name: "Отказ", stage_kind: "lost" },
+      ],
+    }],
+    deals: [{
+      deal_id: "deal-1", title: "Оборудование для офиса", subject: "Мебель", amount: "1000", currency: "RUB",
+      pipeline_id: "sales-pipe", pipeline_name: "Основная воронка", stage_id: "new", stage_name: "Новая",
+      stage_kind: "initial", owner_id: "admin", company_id: "company-1", contacts: [{ contact_id: "contact-1", is_primary: true }],
+      sort_order: 1000, deadline_at: "2030-01-15T16:59:59.999Z", contract_url: "https://example.com/contract",
+    }],
+    companies: [{ company_id: "company-1", name: "Маяк", inn: "100", bank_account: "012345", signatory_basis: "Устав" }],
+    contacts: [{
+      contact_id: "contact-1", first_name: "Ирина", last_name: "Лебедева", middle_name: "Петровна", phone: "+70001112233",
+      email: "contact@demo.example", company_id: "company-1", company_name: "Маяк", extra_phone: "+70001110000", pdn_consent: true,
+    }],
+    boards: [{
+      board_id: "board-1", name: "Продажи · задачи", scope_type: "team", member_ids: ["admin", "staff"],
+      columns: [{ column_id: "open", name: "К выполнению" }, { column_id: "progress", name: "В работе" }, { column_id: "done", name: "Готово" }],
+    }],
+    tasks: [
+      { task_id: "task-1", title: "Собрать смету", board_id: "board-1", column_id: "open", status: "open", priority: "Средний",
+        assignee_user_id: "admin", creator_id: "admin", deadline_at: "2001-01-01T00:00:00Z", deal_id: "deal-1" },
+      { task_id: "task-role", title: "Задача менеджера", status: "open", assignee_role_id: "manager", creator_id: "staff", priority: "Средний" },
+    ],
+    messages: {},
+    notifications: [],
+    activities: [],
+    invites: new Map(),
+    requests: [],
+    overrides: [],
+  };
+  let number = 20;
+  const sockets = new Set();
+  const match = (path, pattern) => path.match(pattern);
+  const response = (json, status = 200) => ({ json, status });
+  const none = (status = 404, detail = "Запись не найдена") => response({ detail }, status);
+  function collection(items, params) {
+    const offset = Number(params.get("offset") || 0);
+    const limit = Number(params.get("limit") || 100);
+    return response({ items: items.slice(offset, offset + limit) });
+  }
+  function send(room, event, userId) {
+    for (const connection of sockets) {
+      if (userId ? connection.userId === userId : connection.rooms.has(room)) connection.ws.send(JSON.stringify(event));
+    }
+  }
+  function assignments(user, body) {
+    user.role_ids = [...body.role_ids];
+    user.department_ids = [...body.department_ids];
+    user.roles = data.roles.filter((role) => user.role_ids.includes(role.role_id));
+    user.departments = data.departments.filter((department) => user.department_ids.includes(department.department_id));
+    return user;
+  }
+
+  async function handle(method, url, body, user) {
+    const { pathname: path, searchParams: q } = url;
+    data.requests.push({ method, path, query: url.search, body });
+    for (const override of data.overrides) {
+      const result = await override(method, url, body, user);
+      if (result) return result;
+    }
+    if (path === "/api/auth/login") return response({ user, access_token: user.user_id });
+    if (path === "/api/auth/me") return response({ user });
+    if (path === "/api/auth/logout") return response({ status: "ok" });
+    if (path === "/api/users") return collection(data.users, q);
+    if (path === "/api/org/roles") return collection(data.roles, q);
+    if (path === "/api/org/departments") return collection(data.departments, q);
+    if (path === "/api/auth/invites" && method === "POST") {
+      data.invites.set("invite-1", body);
+      return response({ invite_path: "/invite/invite-1" }, 201);
+    }
+    const invite = match(path, /^\/api\/auth\/invites\/([^/]+)(?:\/(accept))?$/);
+    if (invite) {
+      const inviteData = data.invites.get(invite[1]);
+      if (!inviteData) return none();
+      if (!invite[2]) return response(inviteData);
+      const newUser = assignments({
+        user_id: "invited", email: inviteData.email, full_name: body.full_name, is_active: true, permissions: permission,
+      }, inviteData);
+      data.users.push(newUser);
+      return response({ access_token: newUser.user_id, user: newUser }, 201);
+    }
+    const assignment = match(path, /^\/api\/org\/users\/([^/]+)\/assignments$/);
+    if (assignment) return response(assignments(data.users.find((item) => item.user_id === assignment[1]), body));
+    const department = match(path, /^\/api\/org\/departments\/([^/]+)$/);
+    if (department) {
+      const found = data.departments.find((item) => item.department_id === department[1]);
+      return found ? response(Object.assign(found, body)) : none();
+    }
+
+    if (path === "/api/pipelines") {
+      if (method === "GET") return collection(data.pipelines, q);
+      const pipeline = { pipeline_id: `pipe-${++number}`, name: body.name, stages: body.middle_stages.map((item) => ({
+        ...item, stage_id: `stage-${++number}`, stage_kind: "normal", is_deletable: true,
+      })) };
+      data.pipelines.push(pipeline);
+      return response(pipeline, 201);
+    }
+    const stages = match(path, /^\/api\/pipelines\/([^/]+)\/stages(?:\/([^/]+))?$/);
+    if (stages) {
+      const pipeline = data.pipelines.find((item) => item.pipeline_id === stages[1]);
+      if (method === "POST") {
+        const stage = { ...body, stage_id: `stage-${++number}`, stage_kind: "normal", is_deletable: true };
+        pipeline.stages.push(stage);
+        return response(stage, 201);
+      }
+      if (data.deals.some((deal) => deal.stage_id === stages[2])) return none(409, "Стадия занята");
+      pipeline.stages = pipeline.stages.filter((stage) => stage.stage_id !== stages[2]);
+      return response({ status: "deleted" });
+    }
+
+    if (path === "/api/deals/preferences/fields") return response(body || { visible_fields: ["subject", "amount", "deadline_at", "company_id", "contract_url"] });
+    const resources = match(path, /^\/api\/(deals|contacts|companies)(?:\/([^/]+))?(?:\/([^/]+))?$/);
+    if (resources) {
+      const [, type, id, action] = resources;
+      const idKey = { deals: "deal_id", contacts: "contact_id", companies: "company_id" }[type];
+      const records = data[type];
+      if (id === "check-duplicates") {
+        const duplicates = records.filter((item) => Object.entries(body).some(([key, value]) => value && item[key]?.toLowerCase() === value.toLowerCase()));
+        return response({ duplicates });
+      }
+      if (!id && method === "GET") {
+        const search = q.get("q")?.toLowerCase();
+        const rows = records.filter((item) => (!search || JSON.stringify(item).toLowerCase().includes(search))
+          && (!q.get("pipeline_id") || item.pipeline_id === q.get("pipeline_id"))
+          && (!q.get("stage_id") || item.stage_id === q.get("stage_id"))
+          && (q.get("status") !== "open" || !item.closed_at));
+        return collection(rows, q);
+      }
+      if (!id && method === "POST") {
+        const record = { ...body, [idKey]: `${type}-${++number}` };
+        if (type === "deals") {
+          const pipeline = data.pipelines.find((item) => item.pipeline_id === body.pipeline_id) || data.pipelines[0];
+          const stage = pipeline.stages.find((item) => item.stage_id === body.stage_id) || pipeline.stages[0];
+          Object.assign(record, {
+            pipeline_id: pipeline.pipeline_id, pipeline_name: pipeline.name, stage_id: stage.stage_id, stage_name: stage.name,
+            stage_kind: stage.stage_kind, sort_order: 1000, contacts: body.primary_contact_id ? [{ contact_id: body.primary_contact_id, is_primary: true }] : [],
+          });
+        }
+        records.push(record);
+        return response(record, 201);
+      }
+      const record = records.find((item) => item[idKey] === id);
+      if (!record) return none();
+      if (action === "move") {
+        const pipeline = data.pipelines.find((item) => item.pipeline_id === record.pipeline_id);
+        const stage = pipeline.stages.find((item) => item.stage_id === body.stage_id);
+        if (!stage) return none(400);
+        const activity = { activity_id: `activity-${++number}`, event_type: "deal_stage_changed", entity_id: id,
+          payload: { from_stage_name: record.stage_name, to_stage_name: stage.name, actor_name: user.full_name }, created_at: new Date().toISOString() };
+        data.activities.push(activity);
+        Object.assign(record, { stage_id: stage.stage_id, stage_name: stage.name, stage_kind: stage.stage_kind,
+          closed_at: ["won", "lost"].includes(stage.stage_kind) ? new Date().toISOString() : null });
+        send(`pipeline:${pipeline.pipeline_id}`, { type: "deal_event", event: activity });
+        send(`deal:${id}`, { type: "activity", event: activity });
+      } else if (action === "anonymize") {
+        Object.assign(record, { is_anonymized: true, first_name: "Обезличенный контакт", last_name: "", middle_name: "", phone: "", email: "" });
+      } else if (method === "PATCH") {
+        Object.assign(record, body);
+      } else if (method === "DELETE") {
+        data[type] = records.filter((item) => item !== record);
+      }
+      return response(record);
+    }
+
+    if (path === "/api/boards" && method === "POST") {
+      const board = { ...body, board_id: `board-${++number}`, columns: [] };
+      data.boards.push(board);
+      return response(board, 201);
+    }
+    if (path === "/api/boards") return collection(data.boards, q);
+    const members = match(path, /^\/api\/boards\/([^/]+)\/members$/);
+    if (members) {
+      const board = data.boards.find((item) => item.board_id === members[1]);
+      return board ? response(Object.assign(board, body)) : none();
+    }
+
+    if (path === "/api/tasks") {
+      if (method === "POST") {
+        const task = { ...body, task_id: `task-${++number}`, status: "open", creator_id: user.user_id };
+        data.tasks.push(task);
+        return response(task, 201);
+      }
+      const tasks = data.tasks.filter((task) => {
+        if (q.has("board_id")) return task.board_id === q.get("board_id");
+        if (q.has("deal_id")) return task.deal_id === q.get("deal_id");
+        if (q.get("scope") === "role") return task.assignee_role_id && !task.taken_by_user_id && user.role_ids.includes(task.assignee_role_id);
+        if (q.get("scope") === "created") return task.creator_id === user.user_id;
+        return task.assignee_user_id === user.user_id || task.taken_by_user_id === user.user_id;
+      });
+      return collection(tasks, q);
+    }
+    const taskPath = match(path, /^\/api\/tasks\/([^/]+)(?:\/(claim))?$/);
+    if (taskPath) {
+      const task = data.tasks.find((item) => item.task_id === taskPath[1]);
+      if (!task) return none();
+      if (taskPath[2]) {
+        if (task.taken_by_user_id) return none(409, "Задача уже взята");
+        Object.assign(task, { taken_by_user_id: user.user_id, status: "in_progress" });
+      } else Object.assign(task, body);
+      return response(task);
+    }
+
+    const chat = match(path, /^\/api\/chats\/(deal|task)\/([^/]+)\/messages$/);
+    if (chat) {
+      const room = `${chat[1]}:${chat[2]}`;
+      const list = data.messages[room] ||= [];
+      if (method === "GET") return collection(list, q);
+      const message = { message_id: `message-${++number}`, author_name: user.full_name, body: body.body, created_at: new Date().toISOString() };
+      list.push(message);
+      send(room, { type: "chat_message", entity_type: chat[1], entity_id: chat[2], message });
+      for (const member of body.mention_user_ids) {
+        const notification = {
+          notification_id: `notice-${++number}`, user_id: member, title: `${user.full_name} упомянул вас в чате`,
+          is_read: false, created_at: message.created_at, payload: JSON.stringify({ entity_type: chat[1], entity_id: chat[2] }),
+        };
+        data.notifications.push(notification);
+        send("", { type: "notification" }, member);
+      }
+      return response(message, 201);
+    }
+    if (path === "/api/activities") return collection(data.activities.filter((item) => item.entity_id === q.get("entity_id")), q);
+    if (path === "/api/notifications") return collection(data.notifications.filter((item) => item.user_id === user.user_id), q);
+    const notice = match(path, /^\/api\/notifications\/([^/]+)\/read$/);
+    if (notice) {
+      const item = data.notifications.find((record) => record.notification_id === notice[1]);
+      if (item) item.is_read = true;
+      return response({ status: "read" });
+    }
+    return none(404, `Неизвестный запрос теста ${method} ${path}`);
+  }
+
+  return {
+    data,
+    async setup(page, userId = "admin") {
+      if (userId) await page.addInitScript((id) => {
+        if (!localStorage.getItem("crm_auth_token")) localStorage.setItem("crm_auth_token", id);
+      }, userId);
+      await page.route((url) => url.pathname.startsWith("/api/"), async (route) => {
+        const request = route.request();
+        const token = request.headers().authorization?.replace("Bearer ", "");
+        const user = data.users.find((item) => item.user_id === token) || admin;
+        const body = request.postData() ? request.postDataJSON() : null;
+        await route.fulfill(await handle(request.method(), new URL(request.url()), body, user));
+      });
+      await page.routeWebSocket(/\/ws\?token=/, (ws) => {
+        const connection = { ws, userId: new URL(ws.url()).searchParams.get("token"), rooms: new Set() };
+        sockets.add(connection);
+        ws.onMessage((text) => {
+          const packet = JSON.parse(text);
+          if (packet.action === "subscribe") connection.rooms.add(packet.room);
+        });
+        ws.onClose(() => sockets.delete(connection));
+      });
+    },
+  };
+}

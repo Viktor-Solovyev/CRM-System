@@ -1,47 +1,55 @@
 import { useEffect, useRef } from "react";
 import { getToken } from "../api/client";
 
-export function useWebSocket(enabled, rooms, onMessage) {
-  const onMessageRef = useRef(onMessage);
-  onMessageRef.current = onMessage;
+export function useWebSocket(enabled, rooms, onMessage, onReconnect) {
+  const handlers = useRef({ onMessage, onReconnect });
+  useEffect(() => { handlers.current = { onMessage, onReconnect }; }, [onMessage, onReconnect]);
   const roomsKey = JSON.stringify(rooms || []);
 
   useEffect(() => {
-    if (!enabled) return undefined;
-    const token = getToken();
-    if (!token) return undefined;
-
+    if (!enabled) return;
     let socket;
     let retryTimer;
-    let closed = false;
+    let disposed = false;
+    let retrying = false;
 
-    const connect = () => {
+    function connect() {
+      const token = getToken();
+      if (!token || disposed) return;
       const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
       socket = new WebSocket(`${protocol}//${window.location.host}/ws?token=${encodeURIComponent(token)}`);
       socket.onopen = () => {
-        const list = JSON.parse(roomsKey);
-        list.forEach((room) => {
-          socket.send(JSON.stringify({ action: "subscribe", room }));
-        });
+        if (disposed) return;
+        for (const room of JSON.parse(roomsKey)) socket.send(JSON.stringify({ action: "subscribe", room }));
+        if (retrying) handlers.current.onReconnect?.();
       };
       socket.onmessage = (event) => {
+        if (disposed) return;
+        let data;
         try {
-          const data = JSON.parse(event.data);
-          onMessageRef.current?.(data);
+          data = JSON.parse(event.data);
         } catch {
-          /* игнорируем некорректные пакеты */
+          return;
         }
+        handlers.current.onMessage?.(data);
       };
-      socket.onclose = () => {
-        if (!closed) retryTimer = setTimeout(connect, 3000);
+      socket.onclose = (event) => {
+        if (disposed || event.code === 1008) return;
+        retrying = true;
+        retryTimer = setTimeout(connect, 3000);
       };
-    };
+    }
 
     connect();
     return () => {
-      closed = true;
+      disposed = true;
       clearTimeout(retryTimer);
-      socket?.close();
+      if (socket) {
+        socket.onclose = null;
+        socket.onmessage = null;
+        if (socket.readyState === WebSocket.CONNECTING) socket.onopen = () => socket.close();
+        else socket.close();
+      }
     };
   }, [enabled, roomsKey]);
 }

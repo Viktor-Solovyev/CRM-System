@@ -1,37 +1,24 @@
-import { useEffect, useState } from "react";
-import { api, clearToken, getToken, setToken } from "../../api/client";
+import { useState } from "react";
+import { api, setToken } from "../../api/client";
 import { BrandMark } from "../../components/Sidebar/Sidebar";
+import RequestState from "../../components/RequestState/RequestState";
+import { useApiResource } from "../../hooks/useApiResource";
 import { toast } from "../../utils/toast";
 import "./Auth.css";
 
 export default function Auth({ inviteToken, onLoginSuccess }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [fullName, setFullName] = useState("");
-  const [inviteInfo, setInviteInfo] = useState(null);
+  const [fullNameDraft, setFullNameDraft] = useState(null);
+  const inviteRequest = useApiResource(inviteToken ? `/api/auth/invites/${encodeURIComponent(inviteToken)}` : null);
+  const inviteInfo = inviteRequest.data;
+  const fullName = fullNameDraft ?? inviteInfo?.full_name ?? "";
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
-  useEffect(() => {
-    if (inviteToken) {
-      api(`/api/auth/invites/${encodeURIComponent(inviteToken)}`)
-        .then((data) => {
-          setInviteInfo(data);
-          setEmail(data.email || "");
-          setFullName(data.full_name || "");
-        })
-        .catch((err) => setError(err.message));
-      return;
-    }
-
-    if (!getToken()) return;
-    api("/api/auth/me")
-      .then((data) => onLoginSuccess(data.user))
-      .catch(() => clearToken());
-  }, [inviteToken, onLoginSuccess]);
-
   const handleLogin = async (e) => {
     e.preventDefault();
+    if (busy) return;
     setError("");
     setBusy(true);
     try {
@@ -50,6 +37,7 @@ export default function Auth({ inviteToken, onLoginSuccess }) {
 
   const handleAcceptInvite = async (e) => {
     e.preventDefault();
+    if (busy || !inviteInfo) return;
     if (password.length < 8) {
       setError("Пароль должен быть не короче 8 символов");
       return;
@@ -63,7 +51,6 @@ export default function Auth({ inviteToken, onLoginSuccess }) {
       });
       setToken(data.access_token);
       toast("Учётная запись активирована");
-      window.history.replaceState({}, "", "/");
       onLoginSuccess(data.user);
     } catch (err) {
       setError(err.message);
@@ -94,17 +81,17 @@ export default function Auth({ inviteToken, onLoginSuccess }) {
 
           {inviteToken ? (
             <form className="auth-form" onSubmit={handleAcceptInvite}>
-              <div className="field">
-                <label>ФИО</label>
+              <label className="field">
+                ФИО
                 <input
                   className="input"
                   value={fullName}
-                  onChange={(e) => setFullName(e.target.value)}
+                  onChange={(e) => setFullNameDraft(e.target.value)}
                   required
                 />
-              </div>
-              <div className="field">
-                <label>Придумайте пароль (мин. 8 символов)</label>
+              </label>
+              <label className="field">
+                Придумайте пароль (мин. 8 символов)
                 <input
                   type="password"
                   className="input"
@@ -112,15 +99,16 @@ export default function Auth({ inviteToken, onLoginSuccess }) {
                   onChange={(e) => setPassword(e.target.value)}
                   required
                 />
-              </div>
+              </label>
+              <RequestState request={inviteRequest} />
               <button className="btn btn-primary btn-block" disabled={busy || !inviteInfo}>
                 {busy ? "Активация..." : "Активировать аккаунт"}
               </button>
             </form>
           ) : (
             <form className="auth-form" onSubmit={handleLogin}>
-              <div className="field">
-                <label>Рабочий Email</label>
+              <label className="field">
+                Рабочий Email
                 <input
                   type="email"
                   className="input"
@@ -129,9 +117,9 @@ export default function Auth({ inviteToken, onLoginSuccess }) {
                   onChange={(e) => setEmail(e.target.value)}
                   required
                 />
-              </div>
-              <div className="field">
-                <label>Пароль</label>
+              </label>
+              <label className="field">
+                Пароль
                 <input
                   type="password"
                   className="input"
@@ -139,7 +127,7 @@ export default function Auth({ inviteToken, onLoginSuccess }) {
                   onChange={(e) => setPassword(e.target.value)}
                   required
                 />
-              </div>
+              </label>
               <button className="btn btn-primary btn-block" disabled={busy}>
                 {busy ? "Входим..." : "Войти"}
               </button>

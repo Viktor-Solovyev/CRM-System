@@ -77,10 +77,13 @@
 }
 
 .kanban-card-title {
+  display: block;
   font-weight: 600;
   font-size: 13.5px;
   margin-bottom: 6px;
 }
+
+.card-subject { display: block; font-size: 12.5px; }
 
 .kanban-card-meta {
   display: flex;

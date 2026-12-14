@@ -1,216 +1,159 @@
-import { useCallback, useEffect, useState } from "react";
+import { useState } from "react";
 import { api } from "../../api/client";
-import Modal from "../../components/Modal/Modal";
+import ConfirmAction from "../../components/Modal/ConfirmAction";
+import RequestState from "../../components/RequestState/RequestState";
+import { useApiResource } from "../../hooks/useApiResource";
+import { useSubmit } from "../../hooks/useSubmit";
 import { toast } from "../../utils/toast";
+import { DepartmentEditor, RoleEditor } from "./OrgEditor";
+import UserAssignments, { AssignmentFields, EMPTY_ASSIGNMENTS } from "./UserAssignments";
 
-export default function Company() {
-  const [users, setUsers] = useState([]);
-  const [departments, setDepartments] = useState([]);
-  const [roles, setRoles] = useState([]);
+export default function Company({ canManage, canInvite, currentUserId, onCurrentUserChanged }) {
+  const usersRequest = useApiResource("/api/users");
+  const departmentsRequest = useApiResource("/api/org/departments");
+  const rolesRequest = useApiResource("/api/org/roles");
+  const users = usersRequest.data?.items || [];
+  const departments = departmentsRequest.data?.items || [];
+  const roles = rolesRequest.data?.items || [];
+  const catalogReady = Boolean(departmentsRequest.data && rolesRequest.data);
   const [inviteEmail, setInviteEmail] = useState("");
   const [inviteLink, setInviteLink] = useState("");
-  const [newDeptName, setNewDeptName] = useState("");
-  const [newDeptParent, setNewDeptParent] = useState("");
-  const [newDeptHead, setNewDeptHead] = useState("");
-  const [newRoleName, setNewRoleName] = useState("");
-  const [openRoleModal, setOpenRoleModal] = useState(false);
+  const [inviteAssignments, setInviteAssignments] = useState(EMPTY_ASSIGNMENTS);
+  const [assignmentUser, setAssignmentUser] = useState(null);
+  const [departmentEditor, setDepartmentEditor] = useState(null);
+  const [roleEditor, setRoleEditor] = useState(null);
+  const [deactivateUser, setDeactivateUser] = useState(null);
+  const [deactivation, setDeactivation] = useState(null);
+  const inviteAction = useSubmit();
 
-  const load = useCallback(async () => {
-    try {
-      const [uRes, dRes, rRes] = await Promise.all([
-        api("/api/users"),
-        api("/api/org/departments"),
-        api("/api/org/roles"),
-      ]);
-      setUsers(uRes.items || []);
-      setDepartments(dRes.items || []);
-      setRoles(rRes.items || []);
-    } catch (err) {
-      toast(err.message, "error");
-    }
-  }, []);
-
-  useEffect(() => {
-    load();
-  }, [load]);
-
-  const handleCreateInvite = async (e) => {
-    e.preventDefault();
-    try {
-      const res = await api("/api/auth/invites", {
+  function createInvite(event) {
+    event.preventDefault();
+    inviteAction.submit(async () => {
+      const result = await api("/api/auth/invites", {
         method: "POST",
-        body: { email: inviteEmail.trim() },
+        body: { email: inviteEmail.trim(), ...inviteAssignments },
       });
-      setInviteLink(`${window.location.origin}${res.invite_path}`);
+      setInviteLink(`${window.location.origin}${result.invite_path}`);
       setInviteEmail("");
+      setInviteAssignments(EMPTY_ASSIGNMENTS);
       toast("Ссылка-приглашение создана");
-    } catch (err) {
-      toast(err.message, "error");
-    }
-  };
+    });
+  }
 
-  const handleCreateDept = async (e) => {
-    e.preventDefault();
-    try {
-      await api("/api/org/departments", {
-        method: "POST",
-        body: {
-          name: newDeptName.trim(),
-          parent_id: newDeptParent || null,
-          head_user_id: newDeptHead || null,
-        },
-      });
-      setNewDeptName("");
-      toast("Отдел добавлен");
-      load();
-    } catch (err) {
-      toast(err.message, "error");
-    }
-  };
-
-  const handleCreateRole = async (e) => {
-    e.preventDefault();
-    try {
-      await api("/api/org/roles", {
-        method: "POST",
-        body: { name: newRoleName.trim(), permissions: { "deals.view": true, "contacts.view": true, "tasks.view": true } },
-      });
-      setNewRoleName("");
-      setOpenRoleModal(false);
-      toast("Роль создана");
-      load();
-    } catch (err) {
-      toast(err.message, "error");
-    }
-  };
-
-  const handleDeactivate = async (userId) => {
-    try {
-      const res = await api(`/api/users/${userId}/deactivate`, { method: "POST" });
-      toast(res.successor_user_id ? "Сотрудник деактивирован, дела переданы руководителю" : "Сотрудник деактивирован");
-      load();
-    } catch (err) {
-      toast(err.message, "error");
-    }
-  };
-
-  const usersById = Object.fromEntries(users.map((u) => [u.user_id, u.full_name]));
-
-  const renderDeptTree = (parentId = null, depth = 0) =>
-    departments
-      .filter((d) => (d.parent_id || null) === parentId)
-      .map((dept) => (
-        <div key={dept.department_id} style={{ marginLeft: depth * 20, marginTop: 8 }}>
-          <div className="panel" style={{ padding: "10px 14px", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <div>
-              <b>{dept.name}</b>
-              <span className="muted" style={{ fontSize: 12.5, marginLeft: 10 }}>
-                Руководитель: {usersById[dept.head_user_id] || "не назначен"}
-              </span>
+  const usersById = Object.fromEntries(users.map((user) => [user.user_id, user.full_name]));
+  function renderDepartmentTree(parentId = null) {
+    const children = departments.filter((department) => (department.parent_id || null) === parentId);
+    return children.length ? (
+      <ul className="department-tree">
+        {children.map((department) => (
+          <li key={department.department_id}>
+            <div className="panel department-row">
+              <strong>{department.name}</strong>
+              <span className="muted">Руководитель · {usersById[department.head_user_id] || "не назначен"}</span>
+              {canManage && <button className="btn btn-sm push-end" onClick={() => setDepartmentEditor({ department })}
+                aria-label={`Редактировать отдел ${department.name}`}>Редактировать</button>}
             </div>
-          </div>
-          {renderDeptTree(dept.department_id, depth + 1)}
-        </div>
-      ));
+            {renderDepartmentTree(department.department_id)}
+          </li>
+        ))}
+      </ul>
+    ) : null;
+  }
 
   return (
-    <div className="page" style={{ display: "flex", flexDirection: "column", gap: 20 }}>
-      <div className="page-head" style={{ marginBottom: 0 }}>
+    <div className="page company-page">
+      <div className="page-head">
         <div>
           <h1 className="page-title">Компания и структура</h1>
           <p className="page-sub">Отделы, авторские роли, сотрудники и приглашения</p>
         </div>
-        <button className="btn btn-sm" onClick={() => setOpenRoleModal(true)}>+ Авторская роль</button>
+        {canManage && <button className="btn btn-sm" onClick={() => setRoleEditor({})}>+ Авторская роль</button>}
       </div>
-
-      <div className="panel panel-pad">
-        <h3 style={{ marginBottom: 10 }}>Пригласить сотрудника</h3>
-        <form className="inline-form" onSubmit={handleCreateInvite}>
-          <input type="email" className="input" placeholder="email@company.local" value={inviteEmail} onChange={(e) => setInviteEmail(e.target.value)} required />
-          <button className="btn btn-primary">Создать ссылку</button>
+      {canInvite && <div className="panel panel-pad form-stack">
+        <h3>Пригласить сотрудника</h3>
+        <form className="form-stack" onSubmit={createInvite}>
+          <fieldset className="form-fieldset form-stack" disabled={inviteAction.pending}>
+            <div className="inline-form">
+              <input type="email" aria-label="Email сотрудника" className="input" placeholder="email@company.local"
+                value={inviteEmail} onChange={(event) => setInviteEmail(event.target.value)} required />
+              <button className="btn btn-primary" disabled={!catalogReady}>Создать ссылку</button>
+            </div>
+            {catalogReady
+              ? <AssignmentFields roles={roles} departments={departments} value={inviteAssignments} onChange={setInviteAssignments} />
+              : <><RequestState request={rolesRequest} /><RequestState request={departmentsRequest} /></>}
+          </fieldset>
+          {inviteAction.error && <p className="notice notice-error" role="alert">{inviteAction.error}</p>}
         </form>
-        {inviteLink && (
-          <div className="notice notice-success mono" style={{ marginTop: 10, wordBreak: "break-all" }}>
-            {inviteLink}
-          </div>
-        )}
+        {inviteLink && <div className="notice notice-success mono preserve-lines">
+          <a href={inviteLink} target="_blank" rel="noreferrer">{inviteLink}</a>
+        </div>}
+      </div>}
+
+      <div className="panel panel-pad form-stack">
+        <div className="section-heading">
+          <h3>Дерево отделов</h3>
+          {canManage && <button className="btn btn-sm" onClick={() => setDepartmentEditor({})}>+ Отдел</button>}
+        </div>
+        <RequestState request={departmentsRequest} empty={!departments.length ? "Отделов пока нет" : ""} />
+        {renderDepartmentTree()}
       </div>
 
-      <div className="panel panel-pad">
-        <h3 style={{ marginBottom: 10 }}>Дерево отделов</h3>
-        <form className="inline-form" onSubmit={handleCreateDept} style={{ marginBottom: 12 }}>
-          <input className="input input-sm" placeholder="Название отдела" value={newDeptName} onChange={(e) => setNewDeptName(e.target.value)} required />
-          <select className="select select-sm" style={{ width: 200 }} value={newDeptParent} onChange={(e) => setNewDeptParent(e.target.value)}>
-            <option value="">Корневой отдел</option>
-            {departments.map((d) => <option key={d.department_id} value={d.department_id}>{d.name}</option>)}
-          </select>
-          <select className="select select-sm" style={{ width: 200 }} value={newDeptHead} onChange={(e) => setNewDeptHead(e.target.value)}>
-            <option value="">Без руководителя</option>
-            {users.filter((u) => u.is_active).map((u) => <option key={u.user_id} value={u.user_id}>{u.full_name}</option>)}
-          </select>
-          <button className="btn btn-sm btn-primary">Добавить отдел</button>
-        </form>
-        {renderDeptTree(null, 0)}
-      </div>
-
-      <div className="panel panel-pad">
-        <h3 style={{ marginBottom: 10 }}>Роли ({roles.length})</h3>
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-          {roles.map((r) => (
-            <span key={r.role_id} className={`badge ${r.is_system ? "badge-accent" : ""}`}>{r.name}</span>
-          ))}
+      <div className="panel panel-pad form-stack">
+        <h3>Роли ({roles.length})</h3>
+        <RequestState request={rolesRequest} empty={!roles.length ? "Ролей пока нет" : ""} />
+        <div className="tabs-row">
+          {roles.map((role) => role.is_system || !canManage
+            ? <span key={role.role_id} className={`badge ${role.is_system ? "badge-accent" : ""}`}>{role.name}</span>
+            : <button key={role.role_id} className="btn btn-sm" onClick={() => setRoleEditor({ role })}
+                aria-label={`Редактировать роль ${role.name}`}>{role.name}</button>)}
         </div>
       </div>
 
-      <div className="panel" style={{ overflowX: "auto" }}>
+      {deactivation && (
+        <p role="status" className={`notice ${deactivation.successor_user_id ? "notice-success" : "notice-warning"}`}>
+          {deactivation.name} деактивирован. {deactivation.successor_user_id
+            ? `Найден преемник · ${usersById[deactivation.successor_user_id] || "руководитель"}. Передача работы выполняется отдельно.`
+            : "Преемник не найден. Проверьте открытые сделки и задачи сотрудника."}
+        </p>
+      )}
+      <div className="panel app-table">
         <table className="data-table">
-          <thead>
-            <tr>
-              <th>Сотрудник</th>
-              <th>Роли</th>
-              <th>Отделы</th>
-              <th>Статус</th>
-              <th />
-            </tr>
-          </thead>
+          <thead><tr><th>Сотрудник</th><th>Роли</th><th>Отделы</th><th>Статус</th><th /></tr></thead>
           <tbody>
-            {users.map((u) => (
-              <tr key={u.user_id}>
-                <td>
-                  <div style={{ fontWeight: 600 }}>{u.full_name}</div>
-                  <div className="muted" style={{ fontSize: 12 }}>{u.email}</div>
-                </td>
-                <td>{(u.roles || []).map((r) => r.name).join(", ") || "—"}</td>
-                <td>{(u.departments || []).map((d) => d.name).join(", ") || "—"}</td>
-                <td>
-                  <span className={`badge ${u.is_active ? "badge-success" : "badge-danger"}`}>
-                    {u.is_active ? "Активен" : "Деактивирован"}
-                  </span>
-                </td>
-                <td style={{ textAlign: "right" }}>
-                  {u.is_active && (
-                    <button className="btn btn-danger btn-sm" onClick={() => handleDeactivate(u.user_id)}>
-                      Деактивировать
-                    </button>
-                  )}
-                </td>
+            {users.map((user) => (
+              <tr key={user.user_id}>
+                <td><strong>{user.full_name}</strong><div className="muted">{user.email}</div></td>
+                <td>{user.roles?.map((role) => role.name).join(", ") || "—"}</td>
+                <td>{user.departments?.map((department) => department.name).join(", ") || "—"}</td>
+                <td><span className={`badge ${user.is_active ? "badge-success" : "badge-danger"}`}>{user.is_active ? "Активен" : "Деактивирован"}</span></td>
+                <td>{canManage && user.is_active && (
+                  <div className="form-actions">
+                    <button className="btn btn-sm" disabled={!catalogReady} onClick={() => setAssignmentUser(user)}>Назначения</button>
+                    {user.user_id !== currentUserId && <button className="btn btn-danger btn-sm" onClick={() => setDeactivateUser(user)}>Деактивировать</button>}
+                  </div>
+                )}</td>
               </tr>
             ))}
+            {(!users.length || usersRequest.error) && <tr><td colSpan={5}><RequestState request={usersRequest} empty="Сотрудников пока нет" /></td></tr>}
           </tbody>
         </table>
       </div>
 
-      {openRoleModal && (
-        <Modal title="Новая авторская роль" width={420} onClose={() => setOpenRoleModal(false)}>
-          <form onSubmit={handleCreateRole} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-            <div className="field">
-              <label>Название роли (например: Юрист)</label>
-              <input className="input" value={newRoleName} onChange={(e) => setNewRoleName(e.target.value)} required />
-            </div>
-            <button className="btn btn-primary">Создать роль</button>
-          </form>
-        </Modal>
+      {assignmentUser && (
+        <UserAssignments user={assignmentUser} roles={roles} departments={departments} onClose={() => setAssignmentUser(null)}
+          onSaved={(updated) => { usersRequest.reload(); onCurrentUserChanged?.(updated); }} />
       )}
+      {departmentEditor && <DepartmentEditor {...departmentEditor} departments={departments} users={users}
+        onClose={() => setDepartmentEditor(null)} onSaved={() => { departmentsRequest.reload(); usersRequest.reload(); }} />}
+      {roleEditor && <RoleEditor {...roleEditor} onClose={() => setRoleEditor(null)} onSaved={() => { rolesRequest.reload(); usersRequest.reload(); }} />}
+      {deactivateUser && <ConfirmAction title="Деактивация сотрудника" buttonLabel="Деактивировать"
+        onClose={() => setDeactivateUser(null)} onConfirm={async () => {
+          const result = await api(`/api/users/${deactivateUser.user_id}/deactivate`, { method: "POST" });
+          setDeactivation({ ...result, name: deactivateUser.full_name });
+          usersRequest.reload();
+        }}>
+        <p>У сотрудника {deactivateUser.full_name} будет закрыт доступ к CRM. Система попробует найти преемника для открытых сделок и задач.</p>
+      </ConfirmAction>}
     </div>
   );
 }

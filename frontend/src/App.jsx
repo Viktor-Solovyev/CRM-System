@@ -1,173 +1,211 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, clearToken, getToken } from "./api/client";
+import { api, can, clearToken, getToken } from "./api/client";
 import Icon from "./components/Icon/Icon";
+import Notifications from "./components/Notifications/Notifications";
+import RequestState from "./components/RequestState/RequestState";
 import Sidebar from "./components/Sidebar/Sidebar";
 import Toaster from "./components/Toaster/Toaster";
+import { useApiResource } from "./hooks/useApiResource";
+import { useLocation } from "./hooks/useLocation";
 import Auth from "./pages/Auth/Auth";
 import Companies from "./pages/Companies/Companies";
 import Company from "./pages/Company/Company";
 import Contacts from "./pages/Contacts/Contacts";
 import AllDeals from "./pages/Deals/AllDeals";
+import DealDetails from "./pages/Deals/DealDetails";
 import DealsBoard from "./pages/Deals/DealsBoard";
 import Profile from "./pages/Profile/Profile";
 import Tasks from "./pages/Tasks/Tasks";
 import { toast } from "./utils/toast";
 import "./App.css";
 
-const ROUTE_TITLES = {
-  deals: "Воронки сделок",
-  "all-deals": "Все сделки",
-  "tasks-my": "Задачи / Мои задачи",
-  "tasks-boards": "Задачи / Общие задачи",
-  "tasks-new": "Задачи / Создать задачу",
-  contacts: "Клиенты",
-  companies: "Организации",
-  company: "Компания и сотрудники",
-  profile: "Профиль",
+const ROUTES = {
+  deals: ["/deals", "Воронки сделок"],
+  "all-deals": ["/deals/all", "Все сделки"],
+  "tasks-my": ["/tasks/my", "Задачи / Мои задачи"],
+  "tasks-boards": ["/tasks/boards", "Задачи / Общие задачи"],
+  "tasks-new": ["/tasks/new", "Задачи / Создать задачу"],
+  contacts: ["/contacts", "Клиенты"],
+  companies: ["/companies", "Организации"],
+  company: ["/company", "Компания и сотрудники"],
+  profile: ["/profile", "Профиль"],
 };
 
-function getInviteTokenFromPath() {
-  const match = window.location.pathname.match(/^\/invite\/([^/]+)/);
-  return match ? decodeURIComponent(match[1]) : null;
+function routeFor(path) {
+  if (path.startsWith("/tasks/boards/")) return "tasks-boards";
+  return Object.keys(ROUTES).find((id) => ROUTES[id][0] === path) || "deals";
+}
+
+function readPathID(pathname, regex) {
+  try {
+    return decodeURIComponent(pathname.match(regex)?.[1] || "");
+  } catch {
+    return "";
+  }
 }
 
 export default function App() {
+  const { pathname, search, state, navigate } = useLocation();
+  const inviteToken = readPathID(pathname, /^\/invite\/([^/]+)\/?$/);
+  const dealId = /^\/deals\/all\/?$/.test(pathname) ? "" : readPathID(pathname, /^\/deals\/([^/]+)\/?$/);
+  const parentPath = dealId && state?.dealOrigin ? state.dealOrigin : pathname;
+  const parentQuery = dealId && state?.dealOrigin ? state.dealSearch || "" : search;
+  const route = routeFor(parentPath);
+  const query = new URLSearchParams(parentQuery);
+  const boardId = readPathID(parentPath, /^\/tasks\/boards\/([^/]+)\/?$/);
+
   const [theme, setTheme] = useState(() => localStorage.getItem("crm_theme") || "dark");
   const [collapsed, setCollapsed] = useState(() => window.innerWidth < 900);
   const [currentUser, setCurrentUser] = useState(null);
-  const [booting, setBooting] = useState(() => Boolean(getToken()));
-  const [route, setRoute] = useState("deals");
-  const [pipelines, setPipelines] = useState([]);
-  const [selectedPipelineId, setSelectedPipelineId] = useState("");
-  const inviteToken = getInviteTokenFromPath();
+  const [booting, setBooting] = useState(() => Boolean(getToken() && !inviteToken));
+  const [dealRevision, setDealRevision] = useState(0);
+  const pipelinesRequest = useApiResource(can(currentUser, "deals.view") ? "/api/pipelines" : null);
+  const pipelines = pipelinesRequest.data?.items || [];
+  const selectedPipelineId = query.get("pipeline") || pipelines[0]?.pipeline_id || "";
 
   useEffect(() => {
     document.body.classList.toggle("light-theme", theme === "light");
     localStorage.setItem("crm_theme", theme);
   }, [theme]);
 
-  const loadPipelines = useCallback(async () => {
-    try {
-      const res = await api("/api/pipelines");
-      const list = res.items || [];
-      setPipelines(list);
-      if (list.length > 0 && !selectedPipelineId) {
-        setSelectedPipelineId(list[0].pipeline_id);
-      }
-    } catch {
-      /* обработается при переходе */
+  useEffect(() => {
+    const controller = new AbortController();
+    if (!getToken() || inviteToken) {
+      return () => controller.abort();
     }
-  }, [selectedPipelineId]);
+    api("/api/auth/me", { signal: controller.signal })
+      .then((data) => { if (!controller.signal.aborted) setCurrentUser(data.user); })
+      .catch((error) => {
+        if (controller.signal.aborted) return;
+        if (error.status === 401 || error.status === 403) clearToken();
+        else toast(error.message, "error");
+      })
+      .finally(() => { if (!controller.signal.aborted) setBooting(false); });
+    return () => controller.abort();
+  }, [inviteToken]);
 
   useEffect(() => {
-    if (!getToken() || inviteToken) {
-      setBooting(false);
-      return;
+    if (!booting && (pathname === "/" || (currentUser && pathname === "/login"))) {
+      navigate(currentUser ? "/deals" : "/login", { replace: true });
     }
-    api("/api/auth/me")
-      .then((data) => {
-        setCurrentUser(data.user);
-        return loadPipelines();
-      })
-      .catch(() => clearToken())
-      .finally(() => setBooting(false));
-  }, [inviteToken, loadPipelines]);
+  }, [booting, pathname, navigate, currentUser]);
 
-  const handleLoginSuccess = useCallback(
-    (user) => {
-      setCurrentUser(user);
-      loadPipelines();
-    },
-    [loadPipelines],
-  );
+  const handleLoginSuccess = useCallback((user) => {
+    setCurrentUser(user);
+    setBooting(false);
+    if (inviteToken || pathname === "/login" || pathname === "/") navigate("/deals", { replace: true });
+  }, [inviteToken, navigate, pathname]);
 
-  const handleLogout = useCallback(async () => {
+  async function handleLogout() {
     try {
       await api("/api/auth/logout", { method: "POST" });
     } catch {
-      /* ignore */
+      /* локальный выход доступен при потере соединения */
     }
     clearToken();
     setCurrentUser(null);
+    navigate("/login", { replace: true });
     toast("Вы вышли из системы");
-  }, []);
-
-  if (booting) {
-    return (
-      <div className="auth-page">
-        <div className="muted">Загрузка CRM...</div>
-        <Toaster />
-      </div>
-    );
   }
 
-  if (!currentUser) {
-    return (
-      <>
-        <Auth inviteToken={inviteToken} onLoginSuccess={handleLoginSuccess} />
-        <Toaster />
-      </>
-    );
+  function changeQuery(changes, { replace = true } = {}) {
+    const params = new URLSearchParams(parentQuery);
+    for (const [key, value] of Object.entries(changes)) {
+      if (value) params.set(key, value);
+      else params.delete(key);
+    }
+    const suffix = params.size ? `?${params}` : "";
+    navigate(`${parentPath}${suffix}`, { replace });
+  }
+
+  function openDeal(id, tab = "details") {
+    const params = new URLSearchParams(tab === "chat" ? { tab } : {});
+    const suffix = params.size ? `?${params}` : "";
+    navigate(`/deals/${encodeURIComponent(id)}${suffix}`, {
+      state: { dealOrigin: parentPath, dealSearch: parentQuery, fromApp: true },
+    });
+  }
+
+  function openNotification({ entity_type: type, entity_id: id }) {
+    if (type === "deal" && can(currentUser, "deals.view")) openDeal(id, "chat");
+    else if (type === "task" && can(currentUser, "tasks.view")) {
+      navigate(`/tasks/my?task=${encodeURIComponent(id)}&tab=chat`);
+    } else {
+      toast("У вас нет доступа к этой карточке", "error");
+    }
+  }
+
+  const showRoute = (routeId) => navigate(ROUTES[routeId][0]);
+  const toggleTheme = () => setTheme((value) => value === "dark" ? "light" : "dark");
+
+  if (booting && !inviteToken) {
+    return <div className="auth-page"><div className="muted" role="status">Загрузка CRM…</div><Toaster /></div>;
+  }
+  if (!currentUser || inviteToken) {
+    return <><Auth key={inviteToken || "login"} inviteToken={inviteToken} onLoginSuccess={handleLoginSuccess} /><Toaster /></>;
   }
 
   return (
     <div className="app-shell">
       <Sidebar
         collapsed={collapsed}
-        onToggle={() => setCollapsed((v) => !v)}
+        onToggle={() => setCollapsed((value) => !value)}
         currentRoute={route}
-        onNavigate={setRoute}
+        onNavigate={showRoute}
         pipelines={pipelines}
         selectedPipelineId={selectedPipelineId}
-        onSelectPipeline={(pid) => {
-          setSelectedPipelineId(pid);
-          setRoute("deals");
-        }}
+        onSelectPipeline={(id) => navigate(`/deals?pipeline=${encodeURIComponent(id)}`)}
         currentUser={currentUser}
       />
-
       <div className="app-main">
         <header className="app-header">
-          <div className="crumbs">
-            <span className="crumb-current">{ROUTE_TITLES[route] || "CRM-System"}</span>
+          <div className="crumbs"><span className="crumb-current">{ROUTES[route][1]}</span></div>
+          <div className="header-actions">
+            <Notifications key={currentUser.user_id} onOpenEntity={openNotification} />
+            <button className="btn btn-ghost btn-icon btn-sm" onClick={toggleTheme} title="Переключить тему" aria-label="Переключить тему">
+              <Icon name={theme === "dark" ? "sun" : "moon"} size={16} />
+            </button>
           </div>
-          <button
-            className="btn btn-ghost btn-icon btn-sm"
-            onClick={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
-            title="Переключить тему"
-          >
-            <Icon name={theme === "dark" ? "sun" : "moon"} size={16} />
-          </button>
         </header>
-
         <main className="app-content">
-          {route === "deals" && (
+          {route === "deals" && <>
+            {pipelinesRequest.error && <RequestState request={pipelinesRequest} />}
             <DealsBoard
               pipelines={pipelines}
               selectedPipelineId={selectedPipelineId}
-              onSelectPipeline={setSelectedPipelineId}
-              onPipelinesChanged={loadPipelines}
+              onSelectPipeline={(id) => changeQuery({ pipeline: id }, { replace: false })}
+              onPipelinesChanged={pipelinesRequest.reload}
+              onOpenDeal={(deal) => openDeal(deal.deal_id)}
+              revision={dealRevision}
+              currentUser={currentUser}
+              viewMode={query.get("view") === "list" ? "list" : "kanban"}
+              onViewModeChange={(mode) => changeQuery({ view: mode === "list" ? mode : "" })}
+            />
+          </>}
+          {route === "all-deals" && <AllDeals onOpenDeal={(deal) => openDeal(deal.deal_id)} revision={dealRevision}
+            filters={query} onFiltersChange={changeQuery} />}
+          {route.startsWith("tasks-") && (
+            <Tasks key={route} mode={route.slice(6)} currentUser={currentUser} onNavigate={showRoute} boardId={boardId}
+              onBoardChange={(id) => navigate(id ? `/tasks/boards/${encodeURIComponent(id)}` : "/tasks/boards")}
+              notificationTaskId={route === "tasks-my" ? query.get("task") : null}
+              onCloseNotification={() => changeQuery({ task: "", tab: "" })}
             />
           )}
-          {route === "all-deals" && <AllDeals />}
-          {route === "tasks-my" && <Tasks mode="my" onNavigate={setRoute} />}
-          {route === "tasks-boards" && <Tasks mode="boards" onNavigate={setRoute} />}
-          {route === "tasks-new" && <Tasks mode="new" onNavigate={setRoute} />}
-          {route === "contacts" && <Contacts />}
-          {route === "companies" && <Companies />}
-          {route === "company" && <Company />}
+          {route === "contacts" && <Contacts currentUser={currentUser} />}
+          {route === "companies" && <Companies currentUser={currentUser} />}
+          {route === "company" && <Company canManage={can(currentUser, "*")} canInvite={can(currentUser, "users.invite")}
+            currentUserId={currentUser.user_id}
+            onCurrentUserChanged={(user) => { if (user?.user_id === currentUser.user_id) setCurrentUser(user); }} />}
           {route === "profile" && (
-            <Profile
-              currentUser={currentUser}
-              onUserUpdated={setCurrentUser}
-              theme={theme}
-              onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
-              onLogout={handleLogout}
-            />
+            <Profile currentUser={currentUser} onUserUpdated={setCurrentUser} theme={theme} onToggleTheme={toggleTheme} onLogout={handleLogout} />
           )}
         </main>
       </div>
 
+      {dealId && <DealDetails key={dealId} dealId={dealId} pipelines={pipelines} currentUser={currentUser}
+        initialTab={new URLSearchParams(search).get("tab") === "chat" ? "chat" : "details"}
+        onClose={() => state?.fromApp ? window.history.back() : navigate("/deals", { replace: true })}
+        onChanged={() => setDealRevision((value) => value + 1)} />}
       <Toaster />
     </div>
   );

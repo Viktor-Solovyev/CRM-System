@@ -1,6 +1,6 @@
 .app-shell {
   display: flex;
-  height: 100vh;
+  height: 100dvh;
   overflow: hidden;
 }
 
@@ -31,6 +31,34 @@
 .crumb-current {
   font-weight: 600;
 }
+
+.header-actions { display: flex; align-items: center; gap: 8px; }
+.notifications { position: relative; }
+.notifications-popover {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: -35px;
+  width: min(320px, calc(100vw - 25px));
+  z-index: 20;
+  padding: 12px;
+  box-shadow: var(--shadow-md);
+}
+.notifications-popover h3 { margin-bottom: 8px; }
+.notifications-popover ul { display: grid; gap: 4px; max-height: 280px; overflow: auto; }
+.notification-item {
+  width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  text-align: left;
+  gap: 4px 8px;
+  padding: 8px;
+  color: var(--text);
+  background: var(--surface-2);
+  border: 0;
+  border-radius: var(--r-md);
+}
+.notification-item strong { flex-basis: 100%; overflow-wrap: anywhere; }
 
 .app-content {
   flex: 1;

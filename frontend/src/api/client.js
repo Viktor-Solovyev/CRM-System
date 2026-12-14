@@ -11,7 +11,7 @@ export class ApiError extends Error {
   }
 }
 
-export async function api(path, { method = "GET", body, headers } = {}) {
+export async function api(path, { method = "GET", body, headers, signal } = {}) {
   const token = getToken();
   let res;
   try {
@@ -23,14 +23,24 @@ export async function api(path, { method = "GET", body, headers } = {}) {
         ...headers,
       },
       body: body !== undefined ? JSON.stringify(body) : undefined,
+      signal,
     });
-  } catch {
+  } catch (error) {
+    if (signal?.aborted) throw error;
     throw new ApiError("Сервер недоступен. Проверьте подключение.", 0);
   }
 
   const data = await res.json().catch(() => null);
   if (!res.ok) {
-    throw new ApiError(data?.detail || `Ошибка сервера (${res.status})`, res.status);
+    const detail = data?.detail;
+    const message = Array.isArray(detail)
+      ? detail.map(({ loc, msg }) => [loc?.slice(1).join("."), msg].filter(Boolean).join(" — ")).join(". ")
+      : typeof detail === "string" ? detail : "";
+    throw new ApiError(message || `Ошибка сервера (${res.status})`, res.status);
   }
   return data;
+}
+
+export function can(user, permission) {
+  return Boolean(user?.permissions?.["*"] || user?.permissions?.[permission]);
 }

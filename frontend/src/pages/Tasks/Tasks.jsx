@@ -1,364 +1,180 @@
-import { useCallback, useEffect, useState } from "react";
-import { api } from "../../api/client";
+import { useState } from "react";
+import { api, can } from "../../api/client";
 import KanbanBoard from "../../components/KanbanBoard/KanbanBoard";
-import Modal from "../../components/Modal/Modal";
-import { formatDateTime, formatDay, isOverdue } from "../../utils/format";
+import Pagination from "../../components/Pagination/Pagination";
+import RequestState from "../../components/RequestState/RequestState";
+import { useApiResource } from "../../hooks/useApiResource";
+import { usePagedCollection } from "../../hooks/usePagedCollection";
+import { useSubmit } from "../../hooks/useSubmit";
+import { useWebSocket } from "../../hooks/useWebSocket";
+import { formatDay, isOverdue } from "../../utils/format";
 import { toast } from "../../utils/toast";
+import BoardEditor from "./BoardEditor";
+import TaskDetails from "./TaskDetails";
+import TaskForm from "./TaskForm";
+import TaskFromNotification from "./TaskFromNotification";
+import { columnForTask, columnStatus, TASK_STATUS_LABELS } from "./taskStatus";
 
-export default function Tasks({ mode, onNavigate }) {
+export default function Tasks({ mode, onNavigate, currentUser, boardId, onBoardChange, notificationTaskId, onCloseNotification }) {
   const [scope, setScope] = useState("my");
-  const [tasks, setTasks] = useState([]);
-  const [boards, setBoards] = useState([]);
-  const [selectedBoard, setSelectedBoard] = useState(null);
-  const [users, setUsers] = useState([]);
-  const [roles, setRoles] = useState([]);
-  const [deals, setDeals] = useState([]);
-
-  const [newTask, setNewTask] = useState({
-    title: "",
-    description: "",
-    priority: "Средний",
-    deadline_at: "",
-    deal_id: "",
-    board_id: "",
-    assignee_user_id: "",
-    assignee_role_id: "",
-  });
-  const [newBoardName, setNewBoardName] = useState("");
-  const [openBoardModal, setOpenBoardModal] = useState(false);
-
+  const [boardEditor, setBoardEditor] = useState(null);
   const [activeTask, setActiveTask] = useState(null);
-  const [chatMessages, setChatMessages] = useState([]);
-  const [chatInput, setChatInput] = useState("");
 
-  const loadData = useCallback(async () => {
+  const boardsRequest = useApiResource(mode === "boards" ? "/api/boards" : null);
+  const boards = boardsRequest.data?.items || [];
+  const selectedBoard = boards.find((board) => board.board_id === boardId);
+  const tasksRequest = usePagedCollection(mode === "my" ? `/api/tasks?scope=${scope}`
+    : mode === "boards" && selectedBoard ? `/api/tasks?board_id=${encodeURIComponent(boardId)}` : null);
+  const usersRequest = useApiResource(activeTask ? "/api/users" : null);
+  const tasks = tasksRequest.items;
+  const canCreate = can(currentUser, "tasks.create");
+  const change = useSubmit();
+
+  useWebSocket(Boolean(selectedBoard && tasks.length), tasks.map((task) => `task:${task.task_id}`).sort(), (event) => {
+    if (event.type === "task_event") tasksRequest.reload();
+  }, tasksRequest.reload);
+
+  const moveTask = (task, id) => change.submit(async () => {
+    const status = columnStatus(selectedBoard?.columns.find((column) => column.column_id === id));
     try {
-      const [uRes, rRes, dRes, bRes] = await Promise.all([
-        api("/api/users"),
-        api("/api/org/roles"),
-        api("/api/deals?status=open"),
-        api("/api/boards"),
-      ]);
-      setUsers(uRes.items || []);
-      setRoles(rRes.items || []);
-      setDeals(dRes.items || []);
-      setBoards(bRes.items || []);
-
-      if (mode === "my") {
-        const tRes = await api(`/api/tasks?scope=${scope}`);
-        setTasks(tRes.items || []);
-      } else if (mode === "boards" && selectedBoard) {
-        const tRes = await api(`/api/tasks?board_id=${selectedBoard.board_id}`);
-        setTasks(tRes.items || []);
-      }
-    } catch (err) {
-      toast(err.message, "error");
+      await api(`/api/tasks/${task.task_id}`, {
+        method: "PATCH",
+        body: { column_id: id, ...(status ? { status } : {}) },
+      });
+    } finally {
+      tasksRequest.reload();
     }
-  }, [mode, scope, selectedBoard]);
+  });
 
-  useEffect(() => {
-    loadData();
-  }, [loadData]);
-
-  const openTaskModal = async (task) => {
-    setActiveTask(task);
-    try {
-      const res = await api(`/api/chats/task/${task.task_id}/messages`);
-      setChatMessages(res.items || []);
-    } catch {
-      /* ignore */
-    }
-  };
-
-  const handleClaim = async (taskId) => {
+  const claim = (taskId) => change.submit(async () => {
     try {
       await api(`/api/tasks/${taskId}/claim`, { method: "POST" });
       toast("Задача закреплена за вами");
-      loadData();
-    } catch (err) {
-      toast(err.message, "error");
+    } catch (error) {
+      if (error.status === 409) toast("Задачу уже взял другой сотрудник", "error");
+      else throw error;
+    } finally {
+      tasksRequest.reload();
     }
-  };
-
-  const handleCreateTask = async (e) => {
-    e.preventDefault();
-    try {
-      await api("/api/tasks", {
-        method: "POST",
-        body: {
-          title: newTask.title,
-          description: newTask.description,
-          priority: newTask.priority,
-          deadline_at: newTask.deadline_at ? new Date(newTask.deadline_at).toISOString() : null,
-          deal_id: newTask.deal_id || null,
-          board_id: newTask.board_id || null,
-          assignee_user_id: newTask.assignee_user_id || null,
-          assignee_role_id: newTask.assignee_role_id || null,
-        },
-      });
-      toast("Задача создана");
-      setNewTask({ title: "", description: "", priority: "Средний", deadline_at: "", deal_id: "", board_id: "", assignee_user_id: "", assignee_role_id: "" });
-      onNavigate("tasks-my");
-    } catch (err) {
-      toast(err.message, "error");
-    }
-  };
-
-  const handleCreateBoard = async (e) => {
-    e.preventDefault();
-    try {
-      await api("/api/boards", { method: "POST", body: { name: newBoardName.trim(), scope_type: "team" } });
-      toast("Доска создана");
-      setNewBoardName("");
-      setOpenBoardModal(false);
-      loadData();
-    } catch (err) {
-      toast(err.message, "error");
-    }
-  };
-
-  const sendTaskMessage = async (e) => {
-    e.preventDefault();
-    if (!chatInput.trim() || !activeTask) return;
-    try {
-      const msg = await api(`/api/chats/task/${activeTask.task_id}/messages`, {
-        method: "POST",
-        body: { body: chatInput.trim(), mention_user_ids: [] },
-      });
-      setChatMessages((prev) => [...prev, msg]);
-      setChatInput("");
-    } catch (err) {
-      toast(err.message, "error");
-    }
-  };
+  });
 
   if (mode === "new") {
     return (
-      <div className="page" style={{ maxWidth: 680 }}>
-        <div className="page-head">
-          <div>
-            <h1 className="page-title">Создать задачу</h1>
-            <p className="page-sub">Можно назначить на сотрудника, авторскую роль или привязать к сделке</p>
-          </div>
+      <div className="page task-form-page">
+        <div className="page-head"><h1 className="page-title">Создать задачу</h1></div>
+        <div className="panel panel-pad">
+          {canCreate
+            ? <TaskForm onCreated={() => onNavigate("tasks-my")} onCancel={() => onNavigate("tasks-my")} />
+            : <div className="notice notice-error">У вас нет права создавать задачи</div>}
         </div>
-        <form className="panel panel-pad" onSubmit={handleCreateTask} style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-          <div className="field">
-            <label>Название задачи *</label>
-            <input className="input" value={newTask.title} onChange={(e) => setNewTask({ ...newTask, title: e.target.value })} required />
-          </div>
-          <div className="field">
-            <label>Описание</label>
-            <textarea className="textarea" value={newTask.description} onChange={(e) => setNewTask({ ...newTask, description: e.target.value })} />
-          </div>
-          <div className="field-pair">
-            <div className="field">
-              <label>Сотрудник (исполнитель)</label>
-              <select className="select" value={newTask.assignee_user_id} onChange={(e) => setNewTask({ ...newTask, assignee_user_id: e.target.value, assignee_role_id: "" })}>
-                <option value="">По умолчанию — я</option>
-                {users.map((u) => <option key={u.user_id} value={u.user_id}>{u.full_name}</option>)}
-              </select>
-            </div>
-            <div className="field">
-              <label>Или на авторскую роль</label>
-              <select className="select" value={newTask.assignee_role_id} onChange={(e) => setNewTask({ ...newTask, assignee_role_id: e.target.value, assignee_user_id: "" })}>
-                <option value="">Не выбрана</option>
-                {roles.map((r) => <option key={r.role_id} value={r.role_id}>{r.name}</option>)}
-              </select>
-            </div>
-          </div>
-          <div className="field-pair">
-            <div className="field">
-              <label>Сделка</label>
-              <select className="select" value={newTask.deal_id} onChange={(e) => setNewTask({ ...newTask, deal_id: e.target.value })}>
-                <option value="">Без сделки</option>
-                {deals.map((d) => <option key={d.deal_id} value={d.deal_id}>{d.title}</option>)}
-              </select>
-            </div>
-            <div className="field">
-              <label>Общая доска</label>
-              <select className="select" value={newTask.board_id} onChange={(e) => setNewTask({ ...newTask, board_id: e.target.value })}>
-                <option value="">Личная / без доски</option>
-                {boards.map((b) => <option key={b.board_id} value={b.board_id}>{b.name}</option>)}
-              </select>
-            </div>
-          </div>
-          <div className="field-pair">
-            <div className="field">
-              <label>Приоритет</label>
-              <select className="select" value={newTask.priority} onChange={(e) => setNewTask({ ...newTask, priority: e.target.value })}>
-                <option>Низкий</option>
-                <option>Средний</option>
-                <option>Срочно</option>
-              </select>
-            </div>
-            <div className="field">
-              <label>Дедлайн</label>
-              <input type="date" className="input" value={newTask.deadline_at} onChange={(e) => setNewTask({ ...newTask, deadline_at: e.target.value })} />
-            </div>
-          </div>
-          <div>
-            <button className="btn btn-primary">Создать задачу</button>
-          </div>
-        </form>
       </div>
     );
   }
 
-  if (mode === "boards" && !selectedBoard) {
-    return (
-      <div className="page">
-        <div className="page-head">
-          <div>
-            <h1 className="page-title">Общие задачи</h1>
-            <p className="page-sub">Доски команд, отделов и компании с настройкой участников</p>
-          </div>
-          <button className="btn btn-primary btn-sm" onClick={() => setOpenBoardModal(true)}>+ Новая доска</button>
-        </div>
-
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(260px, 1fr))", gap: 14 }}>
-          {boards.map((b) => (
-            <div key={b.board_id} className="panel panel-pad" style={{ cursor: "pointer" }} onClick={() => setSelectedBoard(b)}>
-              <div style={{ fontWeight: 600, fontSize: 15 }}>{b.name}</div>
-              <div className="muted" style={{ fontSize: 12.5, marginTop: 6 }}>{b.description || "Открыть доску задач"}</div>
-            </div>
-          ))}
-          {boards.length === 0 && <div className="panel panel-pad muted">Досок пока нет</div>}
-        </div>
-
-        {openBoardModal && (
-          <Modal title="Новая доска задач" width={420} onClose={() => setOpenBoardModal(false)}>
-            <form onSubmit={handleCreateBoard} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-              <div className="field">
-                <label>Название доски *</label>
-                <input className="input" value={newBoardName} onChange={(e) => setNewBoardName(e.target.value)} required />
-              </div>
-              <button className="btn btn-primary">Создать</button>
-            </form>
-          </Modal>
-        )}
-      </div>
-    );
-  }
-
-  if (mode === "boards" && selectedBoard) {
-    const cols = (selectedBoard.columns || []).map((c) => ({ ...c, id: c.column_id }));
-    const byCol = {};
-    cols.forEach((c) => { byCol[c.id] = []; });
-    tasks.forEach((t) => {
-      const target = t.column_id && byCol[t.column_id] ? t.column_id : cols[0]?.id;
-      if (target) byCol[target].push(t);
-    });
-
-    return (
-      <div className="page">
-        <div className="page-head">
-          <div>
-            <h1 className="page-title">{selectedBoard.name}</h1>
-          </div>
-          <button className="btn btn-sm" onClick={() => setSelectedBoard(null)}>← Все доски</button>
-        </div>
-        <KanbanBoard
-          columns={cols}
-          itemsByColumn={byCol}
-          getItemId={(t) => t.task_id}
-          onMove={async (task, colId) => {
-            await api(`/api/tasks/${task.task_id}`, { method: "PATCH", body: { column_id: colId } });
-            loadData();
-          }}
-          renderCard={(t) => (
-            <div className="kanban-card" onClick={() => openTaskModal(t)}>
-              <div className="kanban-card-title">{t.title}</div>
-              <div className="kanban-card-meta">
-                <span className="badge">{t.priority}</span>
-                {t.deadline_at && <span className="badge">{formatDay(t.deadline_at)}</span>}
-              </div>
-            </div>
-          )}
-        />
-      </div>
-    );
+  const columns = (selectedBoard?.columns || []).map((column) => ({ ...column, id: column.column_id }));
+  const byColumn = Object.fromEntries(columns.map((column) => [column.id, []]));
+  for (const task of tasks) {
+    const column = columnForTask(task, columns);
+    if (column) byColumn[column.id].push(task);
   }
 
   return (
     <div className="page">
-      <div className="page-head">
-        <div>
-          <h1 className="page-title">Мои задачи</h1>
-          <p className="page-sub">Личные задачи и доступные задачи для ваших ролей</p>
-        </div>
-        <div className="tabs-row">
-          <button className={`tab-pill ${scope === "my" ? "active" : ""}`} onClick={() => setScope("my")}>Мои</button>
-          <button className={`tab-pill ${scope === "role" ? "active" : ""}`} onClick={() => setScope("role")}>Задачи роли</button>
-          <button className={`tab-pill ${scope === "created" ? "active" : ""}`} onClick={() => setScope("created")}>Порученные</button>
-          <button className="btn btn-primary btn-sm" onClick={() => onNavigate("tasks-new")}>+ Задача</button>
-        </div>
-      </div>
-
-      <div className="panel" style={{ overflowX: "auto" }}>
-        <table className="data-table">
-          <thead>
-            <tr>
-              <th>Задача</th>
-              <th>Приоритет</th>
-              <th>Статус</th>
-              <th>Дедлайн</th>
-              <th />
-            </tr>
-          </thead>
-          <tbody>
-            {tasks.map((t) => (
-              <tr key={t.task_id} style={{ cursor: "pointer" }} onClick={() => openTaskModal(t)}>
-                <td style={{ fontWeight: 600 }}>{t.title}</td>
-                <td><span className="badge">{t.priority}</span></td>
-                <td><span className="badge badge-info">{t.status}</span></td>
-                <td>
-                  {t.deadline_at ? (
-                    <span className={`badge ${isOverdue(t.deadline_at, t.status === "done") ? "badge-danger" : ""}`}>
-                      {formatDay(t.deadline_at)}
-                    </span>
-                  ) : "—"}
-                </td>
-                <td style={{ textAlign: "right" }} onClick={(e) => e.stopPropagation()}>
-                  {t.assignee_role_id && !t.taken_by_user_id && (
-                    <button className="btn btn-primary btn-sm" onClick={() => handleClaim(t.task_id)}>
-                      Взять в работу
-                    </button>
-                  )}
-                </td>
-              </tr>
-            ))}
-            {tasks.length === 0 && (
-              <tr>
-                <td colSpan={5} className="muted" style={{ textAlign: "center", padding: 32 }}>Задач пока нет</td>
-              </tr>
-            )}
-          </tbody>
-        </table>
-      </div>
-
-      {activeTask && (
-        <Modal title={activeTask.title} width={600} onClose={() => setActiveTask(null)}>
-          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-            {activeTask.description && <p>{activeTask.description}</p>}
-            <div style={{ fontSize: 13 }} className="muted">Статус: {activeTask.status} · Приоритет: {activeTask.priority}</div>
-            <hr className="divider" />
-            <div style={{ fontWeight: 600 }}>Чат задачи</div>
-            <div style={{ display: "flex", flexDirection: "column", gap: 8, maxHeight: 240, overflowY: "auto" }}>
-              {chatMessages.map((m) => (
-                <div key={m.message_id} className="panel" style={{ padding: "8px 12px" }}>
-                  <div style={{ fontSize: 12, fontWeight: 600 }}>{m.author_name} <span className="muted">{formatDateTime(m.created_at)}</span></div>
-                  <div>{m.body}</div>
-                </div>
-              ))}
-              {chatMessages.length === 0 && <div className="muted">Сообщений пока нет</div>}
-            </div>
-            <form className="inline-form" onSubmit={sendTaskMessage}>
-              <input className="input" placeholder="Сообщение в чат задачи..." value={chatInput} onChange={(e) => setChatInput(e.target.value)} />
-              <button className="btn btn-primary">Отправить</button>
-            </form>
+      {mode === "boards" ? <>
+        <div className="page-head">
+          <h1 className="page-title">{selectedBoard?.name || "Общие задачи"}</h1>
+          <div className="form-actions">
+            {selectedBoard && canCreate && <button className="btn btn-sm" onClick={() => setBoardEditor({ board: selectedBoard })}>Участники</button>}
+            {boardId && <button className="btn btn-sm" onClick={() => onBoardChange("")}>Все доски</button>}
+            {!selectedBoard && canCreate && <button className="btn btn-primary btn-sm" onClick={() => setBoardEditor({})}>+ Новая доска</button>}
           </div>
-        </Modal>
+        </div>
+        <RequestState request={boardsRequest} empty={!boards.length ? "Досок пока нет" : ""} />
+        {boardId && boardsRequest.data && !selectedBoard && <p className="notice notice-warning">Доска недоступна</p>}
+        {selectedBoard ? <>
+          <RequestState request={tasksRequest} />
+          {change.error && <p className="notice notice-error" role="alert">{change.error}</p>}
+          {!tasksRequest.error && <KanbanBoard
+            columns={columns}
+            itemsByColumn={byColumn}
+            getItemId={(task) => task.task_id}
+            onMove={!change.pending && can(currentUser, "tasks.view") ? moveTask : undefined}
+            renderCard={(task) => (
+              <button type="button" className="kanban-card" onClick={() => setActiveTask(task)}>
+                <span className="kanban-card-title">{task.title}</span>
+                <span className="kanban-card-meta">
+                  <span className="badge">{task.priority}</span>
+                  {task.deadline_at && <span className={`badge ${isOverdue(task.deadline_at, task.status === "done") ? "badge-danger" : ""}`}>{formatDay(task.deadline_at)}</span>}
+                </span>
+              </button>
+            )}
+          />}
+        </> : (
+          <div className="boards-grid">
+            {boards.map((board) => (
+              <button key={board.board_id} type="button" className="panel panel-pad board-link" onClick={() => onBoardChange(board.board_id)}>
+                <strong>{board.name}</strong>
+                <span className="muted">{board.description || "Открыть доску задач"}</span>
+              </button>
+            ))}
+          </div>
+        )}
+      </> : <>
+        <div className="page-head">
+          <div>
+            <h1 className="page-title">Мои задачи</h1>
+            <p className="page-sub">Личные задачи и доступные задачи для ваших ролей</p>
+          </div>
+          <div className="tabs-row">
+            {[["my", "Мои"], ["role", "Задачи роли"], ["created", "Порученные"]].map(([id, label]) => (
+              <button key={id} className={`tab-pill ${scope === id ? "active" : ""}`} aria-pressed={scope === id} onClick={() => setScope(id)}>{label}</button>
+            ))}
+            {canCreate && <button className="btn btn-primary btn-sm" onClick={() => onNavigate("tasks-new")}>+ Задача</button>}
+          </div>
+        </div>
+        {change.error && <p className="notice notice-error" role="alert">{change.error}</p>}
+        <div className="panel app-table">
+          <table className="data-table">
+            <thead><tr><th>Задача</th><th>Приоритет</th><th>Статус</th><th>Дедлайн</th><th /></tr></thead>
+            <tbody>
+              {tasks.map((task) => (
+                <tr key={task.task_id}>
+                  <td><button className="link-btn row-title" onClick={() => setActiveTask(task)}>{task.title}</button></td>
+                  <td><span className="badge">{task.priority}</span></td>
+                  <td><span className={`badge ${task.status === "done" ? "badge-success" : "badge-info"}`}>{TASK_STATUS_LABELS[task.status] || task.status}</span></td>
+                  <td>{task.deadline_at
+                    ? <span className={`badge ${isOverdue(task.deadline_at, task.status === "done") ? "badge-danger" : ""}`}>{formatDay(task.deadline_at)}</span>
+                    : "—"}</td>
+                  <td>
+                    {task.assignee_role_id && !task.taken_by_user_id && task.status !== "done"
+                      && (can(currentUser, "*") || currentUser.role_ids?.includes(task.assignee_role_id)) && (
+                        <button className="btn btn-primary btn-sm" disabled={change.pending} onClick={() => claim(task.task_id)}>Взять в работу</button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+              {(tasks.length === 0 || tasksRequest.error) && (
+                <tr><td colSpan={5}><RequestState request={tasksRequest} empty="Задач пока нет" /></td></tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </>}
+      <Pagination collection={tasksRequest} />
+      {boardEditor && <BoardEditor {...boardEditor} onClose={() => setBoardEditor(null)} onSaved={boardsRequest.reload} />}
+      {activeTask && (
+        <TaskDetails
+          key={activeTask.task_id}
+          task={activeTask}
+          board={selectedBoard}
+          users={usersRequest.data?.items}
+          currentUser={currentUser}
+          onClose={() => setActiveTask(null)}
+          onChanged={tasksRequest.reload}
+        />
       )}
+      {notificationTaskId && <TaskFromNotification key={notificationTaskId} taskId={notificationTaskId} currentUser={currentUser}
+        onClose={onCloseNotification} onChanged={tasksRequest.reload} />}
     </div>
   );
 }
