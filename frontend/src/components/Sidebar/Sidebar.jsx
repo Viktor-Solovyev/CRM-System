@@ -1,5 +1,6 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { can } from "../../api/client";
+import { messengerSections } from "../../pages/Messenger/sections";
 import Avatar from "../Avatar/Avatar";
 import Icon from "../Icon/Icon";
 import "./Sidebar.css";
@@ -16,6 +17,41 @@ export function BrandMark({ size = 30 }) {
   );
 }
 
+function NavItem({ active, label, icon, onClick, collapsed, sub = false, group, children }) {
+  return (
+    <button
+      type="button"
+      className={`nav-item ${sub ? "nav-subitem" : ""} ${active ? "active" : ""}`}
+      onClick={onClick}
+      title={collapsed ? label : undefined}
+      aria-label={label}
+      aria-current={active && !group ? "page" : undefined}
+      aria-expanded={group?.expanded}
+      aria-controls={group?.id}
+    >
+      {icon}
+      {!collapsed && <span className="nav-label">{label}</span>}
+      {!collapsed && children}
+    </button>
+  );
+}
+
+function NavGroup({ active, label, icon, collapsed, onOpen, startExpanded = false, children }) {
+  const listId = useId();
+  const [toggled, setToggled] = useState(null);
+  const expanded = toggled ?? (active || startExpanded);
+  return (
+    <div className="nav-group">
+      <NavItem active={active} label={label} icon={<Icon name={icon} />} collapsed={collapsed}
+        onClick={collapsed ? onOpen : () => setToggled(!expanded)}
+        group={collapsed ? {} : { expanded, id: listId }}>
+        <Icon name={expanded ? "chevronDown" : "chevronRight"} size={14} />
+      </NavItem>
+      {!collapsed && <div className="nav-sublist" id={listId} hidden={!expanded}>{children}</div>}
+    </div>
+  );
+}
+
 export default function Sidebar({
   collapsed,
   onToggle,
@@ -24,24 +60,13 @@ export default function Sidebar({
   pipelines,
   selectedPipelineId,
   onSelectPipeline,
+  messengerSection,
+  onSelectMessenger,
   currentUser,
 }) {
-  const [tasksExpanded, setTasksExpanded] = useState(true);
-
-  const navItem = (active, label, icon, onClick, extra = null, sub = false) => (
-    <button
-      key={label}
-      className={`nav-item ${sub ? "nav-subitem" : ""} ${active ? "active" : ""}`}
-      onClick={onClick}
-      title={collapsed ? label : undefined}
-      aria-label={label}
-      aria-current={active ? "page" : undefined}
-    >
-      {icon}
-      {!collapsed && <span className="nav-label">{label}</span>}
-      {!collapsed && extra}
-    </button>
-  );
+  const canSeeDeals = can(currentUser, "deals.view");
+  const canSeeContacts = can(currentUser, "contacts.view");
+  const groups = messengerSections(currentUser);
 
   return (
     <aside className={`sidebar ${collapsed ? "collapsed" : ""}`}>
@@ -61,59 +86,59 @@ export default function Sidebar({
         </button>
       </div>
 
-      <nav className="sidebar-nav">
-        {can(currentUser, "deals.view") && navItem(currentRoute === "deals", "Воронки сделок", <Icon name="deals" />, () => onNavigate("deals"))}
-        {can(currentUser, "deals.view") && navItem(currentRoute === "all-deals", "Все сделки", <Icon name="list" />, () => onNavigate("all-deals"))}
+      <nav className="sidebar-nav" aria-label="Главное меню">
+        <NavItem active={currentRoute === "company"} label="Компания" icon={<Icon name="users" />}
+          onClick={() => onNavigate("company")} collapsed={collapsed} />
+        <NavGroup active={currentRoute === "messenger"} label="Мессенджер" icon="chat"
+          collapsed={collapsed} onOpen={() => onSelectMessenger(messengerSection)}>
+          {groups.map(({ id, title }) => (
+            <NavItem key={id} sub active={currentRoute === "messenger" && messengerSection === id}
+              label={title} onClick={() => onSelectMessenger(id)} />
+          ))}
+        </NavGroup>
+        <hr className="divider nav-divider" />
 
-        {/* Вкладка Задачи раскрывается в подвкладки */}
-        {can(currentUser, "tasks.view") && navItem(
-          currentRoute.startsWith("tasks"),
-          "Задачи",
-          <Icon name="tasks" />,
-          () => {
-            if (collapsed) {
-              onNavigate("tasks-my");
-            } else {
-              setTasksExpanded((v) => !v);
-            }
-          },
-          <Icon name={tasksExpanded ? "chevronDown" : "chevronRight"} size={14} />,
-        )}
-        {can(currentUser, "tasks.view") && !collapsed && tasksExpanded && (
-          <div className="nav-sublist">
-            {navItem(currentRoute === "tasks-my", "Мои задачи", null, () => onNavigate("tasks-my"), null, true)}
-            {navItem(currentRoute === "tasks-boards", "Общие задачи", null, () => onNavigate("tasks-boards"), null, true)}
-            {can(currentUser, "tasks.create") && navItem(currentRoute === "tasks-new", "Создать задачу", null, () => onNavigate("tasks-new"), null, true)}
-          </div>
-        )}
-
-        {can(currentUser, "contacts.view") && navItem(currentRoute === "contacts", "Клиенты", <Icon name="contacts" />, () => onNavigate("contacts"))}
-        {can(currentUser, "contacts.view") && navItem(currentRoute === "companies", "Организации", <Icon name="building" />, () => onNavigate("companies"))}
-        {navItem(currentRoute === "company", "Компания", <Icon name="users" />, () => onNavigate("company"))}
-
-        {pipelines.length > 0 && (
-          <>
-            {!collapsed && <div className="nav-section">Воронки</div>}
-            {collapsed && <hr className="divider nav-divider" />}
-            {pipelines.map((p) =>
-              navItem(
-                currentRoute === "deals" && selectedPipelineId === p.pipeline_id,
-                p.name,
-                <span className="pipeline-dot">{p.name.charAt(0).toUpperCase()}</span>,
-                () => onSelectPipeline(p.pipeline_id),
-              ),
+        {can(currentUser, "tasks.view") && (
+          <NavGroup active={currentRoute.startsWith("tasks-")} label="Задачи" icon="tasks"
+            collapsed={collapsed} startExpanded onOpen={() => onNavigate("tasks-my")}>
+            <NavItem sub active={currentRoute === "tasks-my"} label="Мои задачи" onClick={() => onNavigate("tasks-my")} />
+            <NavItem sub active={currentRoute === "tasks-boards"} label="Общие задачи" onClick={() => onNavigate("tasks-boards")} />
+            {can(currentUser, "tasks.create") && (
+              <NavItem sub active={currentRoute === "tasks-new"} label="Создать задачу" onClick={() => onNavigate("tasks-new")} />
             )}
+          </NavGroup>
+        )}
+
+        {canSeeDeals && (
+          <>
+            <NavGroup active={currentRoute === "deals"} label="Воронки сделок" icon="deals"
+              collapsed={collapsed} onOpen={() => onNavigate("deals")}>
+              {pipelines.map((pipeline) => (
+                <NavItem key={pipeline.pipeline_id} sub
+                  active={currentRoute === "deals" && selectedPipelineId === pipeline.pipeline_id}
+                  label={pipeline.name} icon={<span className="pipeline-dot">{pipeline.name.charAt(0).toUpperCase()}</span>}
+                  onClick={() => onSelectPipeline(pipeline.pipeline_id)} />
+              ))}
+              {!pipelines.length && <NavItem sub label="Открыть воронки" onClick={() => onNavigate("deals")} />}
+            </NavGroup>
+            <NavItem active={currentRoute === "all-deals"} label="Все сделки" icon={<Icon name="list" />}
+              onClick={() => onNavigate("all-deals")} collapsed={collapsed} />
+          </>
+        )}
+        {canSeeContacts && (
+          <>
+            <NavItem active={currentRoute === "contacts"} label="Клиенты" icon={<Icon name="contacts" />}
+              onClick={() => onNavigate("contacts")} collapsed={collapsed} />
+            <NavItem active={currentRoute === "companies"} label="Организации" icon={<Icon name="building" />}
+              onClick={() => onNavigate("companies")} collapsed={collapsed} />
           </>
         )}
       </nav>
 
       <div className="sidebar-bottom">
-        {navItem(
-          currentRoute === "profile",
-          currentUser.full_name,
-          <Avatar name={currentUser.full_name} src={currentUser.avatar} size={26} />,
-          () => onNavigate("profile"),
-        )}
+        <NavItem active={currentRoute === "profile"} label={currentUser.full_name}
+          icon={<Avatar name={currentUser.full_name} src={currentUser.avatar} size={26} />}
+          onClick={() => onNavigate("profile")} collapsed={collapsed} />
       </div>
     </aside>
   );

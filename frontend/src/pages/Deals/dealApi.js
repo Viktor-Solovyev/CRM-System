@@ -1,4 +1,13 @@
-import { api } from "../../api/client";
+import { api, can } from "../../api/client";
+
+export function canCreateDeal(user) {
+  return can(user, "deals.edit") || can(user, "deals.edit_all");
+}
+
+export function canEditDeal(user, deal) {
+  return Boolean(deal && (can(user, "deals.edit_all")
+    || (can(user, "deals.edit") && user.user_id === deal.owner_id)));
+}
 
 export async function moveDeal(deal, stageId) {
   if (stageId === deal.stage_id) return deal;

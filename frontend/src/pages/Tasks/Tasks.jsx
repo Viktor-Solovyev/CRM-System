@@ -13,9 +13,11 @@ import BoardEditor from "./BoardEditor";
 import TaskDetails from "./TaskDetails";
 import TaskForm from "./TaskForm";
 import TaskFromNotification from "./TaskFromNotification";
-import { columnForTask, columnStatus, TASK_STATUS_LABELS } from "./taskStatus";
+import { canClaimTask, canManageTaskBoard, columnForTask, columnStatus, TASK_STATUS_LABELS } from "./taskStatus";
 
-export default function Tasks({ mode, onNavigate, currentUser, boardId, onBoardChange, notificationTaskId, onCloseNotification }) {
+export default function Tasks({
+  mode, onNavigate, currentUser, boardId, onBoardChange, notificationTaskId, notificationTaskTab, onCloseNotification,
+}) {
   const [scope, setScope] = useState("my");
   const [boardEditor, setBoardEditor] = useState(null);
   const [activeTask, setActiveTask] = useState(null);
@@ -64,7 +66,7 @@ export default function Tasks({ mode, onNavigate, currentUser, boardId, onBoardC
         <div className="page-head"><h1 className="page-title">Создать задачу</h1></div>
         <div className="panel panel-pad">
           {canCreate
-            ? <TaskForm onCreated={() => onNavigate("tasks-my")} onCancel={() => onNavigate("tasks-my")} />
+            ? <TaskForm currentUser={currentUser} onCreated={() => onNavigate("tasks-my")} onCancel={() => onNavigate("tasks-my")} />
             : <div className="notice notice-error">У вас нет права создавать задачи</div>}
         </div>
       </div>
@@ -84,7 +86,7 @@ export default function Tasks({ mode, onNavigate, currentUser, boardId, onBoardC
         <div className="page-head">
           <h1 className="page-title">{selectedBoard?.name || "Общие задачи"}</h1>
           <div className="form-actions">
-            {selectedBoard && canCreate && <button className="btn btn-sm" onClick={() => setBoardEditor({ board: selectedBoard })}>Участники</button>}
+            {canManageTaskBoard(currentUser, selectedBoard) && <button className="btn btn-sm" onClick={() => setBoardEditor({ board: selectedBoard })}>Участники</button>}
             {boardId && <button className="btn btn-sm" onClick={() => onBoardChange("")}>Все доски</button>}
             {!selectedBoard && canCreate && <button className="btn btn-primary btn-sm" onClick={() => setBoardEditor({})}>+ Новая доска</button>}
           </div>
@@ -146,8 +148,7 @@ export default function Tasks({ mode, onNavigate, currentUser, boardId, onBoardC
                     ? <span className={`badge ${isOverdue(task.deadline_at, task.status === "done") ? "badge-danger" : ""}`}>{formatDay(task.deadline_at)}</span>
                     : "—"}</td>
                   <td>
-                    {task.assignee_role_id && !task.taken_by_user_id && task.status !== "done"
-                      && (can(currentUser, "*") || currentUser.role_ids?.includes(task.assignee_role_id)) && (
+                    {canClaimTask(currentUser, task) && (
                         <button className="btn btn-primary btn-sm" disabled={change.pending} onClick={() => claim(task.task_id)}>Взять в работу</button>
                     )}
                   </td>
@@ -166,7 +167,6 @@ export default function Tasks({ mode, onNavigate, currentUser, boardId, onBoardC
         <TaskDetails
           key={activeTask.task_id}
           task={activeTask}
-          board={selectedBoard}
           users={usersRequest.data?.items}
           currentUser={currentUser}
           onClose={() => setActiveTask(null)}
@@ -174,7 +174,7 @@ export default function Tasks({ mode, onNavigate, currentUser, boardId, onBoardC
         />
       )}
       {notificationTaskId && <TaskFromNotification key={notificationTaskId} taskId={notificationTaskId} currentUser={currentUser}
-        onClose={onCloseNotification} onChanged={tasksRequest.reload} />}
+        initialTab={notificationTaskTab} onClose={onCloseNotification} onChanged={tasksRequest.reload} />}
     </div>
   );
 }

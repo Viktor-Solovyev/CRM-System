@@ -15,7 +15,7 @@ function notificationTarget(payload) {
       return null;
     }
   }
-  return payload?.entity_id && ["deal", "task"].includes(payload.entity_type) ? payload : null;
+  return payload?.entity_id && ["deal", "task", "room"].includes(payload.entity_type) ? payload : null;
 }
 
 export default function Notifications({ onOpenEntity }) {
@@ -30,7 +30,7 @@ export default function Notifications({ onOpenEntity }) {
 
   useWebSocket(true, [], (event) => {
     if (event.type === "notification") notifications.reload();
-  }, notifications.reload);
+  }, notifications.reload, { syncOnOpen: true });
 
   useEffect(() => {
     if (!open) return;

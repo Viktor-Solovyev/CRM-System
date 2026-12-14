@@ -21,6 +21,21 @@
 - [Архитектура системы](docs/crm_architecture.md)
 - [Спецификация MVP и дорожная карта](docs/crm_mvp_spec.md)
 - [Контракты API и событий Kafka](docs/api_contracts.md)
+- [Чек-лист frontend](docs/frontend_todo.md)
+
+## Проверки
+
+Из корня репозитория серверные тесты запускаются командой `python -m pytest -q tests/backend`. Для клиентских проверок выполните в каталоге `frontend/`:
+
+```bash
+npm ci
+npm run build
+npm test
+npx playwright install chromium
+npm run test:e2e
+```
+
+Для [сквозного сценария защиты](AGENTS.md#сценарий-защиты-на-тестовых-данных) запустите отдельный локальный стенд с Docker Compose и тестовыми данными. Задайте `CRM_E2E_URL` с адресом стенда, `CRM_LIVE_ADMIN_EMAIL` и `CRM_LIVE_ADMIN_PASSWORD` с данными его тестового администратора. Выполните `npm run test:e2e -- crm-live.spec.js` в `frontend/`. Тест создаёт собственные записи и проверяет API, Kafka и WebSocket.
 
 ## Структура репозитория
 
@@ -30,7 +45,7 @@
 | `contacts_service` | `backend/microservices/contacts_service` | Клиенты и организации с реквизитами, дубли, обезличивание по 152-ФЗ |
 | `deals_service` | `backend/microservices/deals_service` | Воронки, стадии, сделки (Канбан и Список), сортировка, дубли |
 | `tasks_service` | `backend/microservices/tasks_service` | Мои задачи, общие доски, задачи на авторские роли |
-| `chat_activity_ws_service` | `backend/microservices/chat_activity_ws_service` | Лента активности из Kafka, чаты к сделкам/задачам, `@упоминания`, WebSocket |
+| `chat_activity_ws_service` | `backend/microservices/chat_activity_ws_service` | Лента из Kafka, личные и групповые диалоги, чаты сделок и задач, уведомления и WebSocket |
 | `gateway` | `gateway/nginx.conf` | Nginx API Gateway (`/api/*`, `/ws`, rate limit на вход) |
 | `frontend` | `frontend/` | React 19 (JSX + Vite + CSS, тёмная и светлая темы) + Nginx |
 | `tests` | `tests/backend/` | Модульные и структурные тесты на `pytest` |

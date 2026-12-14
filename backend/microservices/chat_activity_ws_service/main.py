@@ -17,6 +17,8 @@ from microservices.shared.db import apply_schema_file, create_database
 from microservices.shared.health import create_health_router
 from microservices.shared.security import CurrentUser, decode_access_token, make_auth_dependency
 
+from . import messenger
+
 SCHEMA_PATH = Path(__file__).parent / "schema.sql"
 AUTH_SERVICE_URL = os.getenv("AUTH_SERVICE_URL", "http://auth-service:8000").strip()
 DEALS_SERVICE_URL = os.getenv("DEALS_SERVICE_URL", "http://deals-service:8000").strip()
@@ -88,7 +90,7 @@ def serialize_activity(row: Any) -> Dict[str, Any]:
 
 
 class ConnectionManager:
-    """Хранит WebSocket-сессии пользователей и подписки на комнаты (deal:<id>, task:<id>, pipeline:<id>)."""
+    """Хранит WebSocket-сессии пользователей и подписки на комнаты."""
 
     def __init__(self) -> None:
         self.user_sockets: Dict[str, Set[WebSocket]] = {}
@@ -136,8 +138,39 @@ class ConnectionManager:
         for ws in list(self.room_sockets.get(room, set())):
             await self._safe_send(ws, message, room)
 
+    async def close_user(self, user_id: str) -> None:
+        for ws in list(self.user_sockets.get(user_id, set())):
+            try:
+                await ws.close(code=1008)
+            except (RuntimeError, OSError, WebSocketDisconnect):
+                pass
+            finally:
+                self.disconnect(ws, user_id)
+
 
 manager = ConnectionManager()
+
+
+async def _auth_json(path: str, authorization: Optional[str]) -> dict:
+    if not authorization:
+        raise HTTPException(status_code=401, detail="Требуется авторизация")
+    if not AUTH_SERVICE_URL:
+        raise HTTPException(status_code=503, detail="Сервис сотрудников недоступен")
+    try:
+        async with httpx.AsyncClient(timeout=3.0) as client:
+            response = await client.get(f"{AUTH_SERVICE_URL}{path}", headers={"Authorization": authorization})
+    except httpx.HTTPError:
+        raise HTTPException(status_code=503, detail="Сервис сотрудников недоступен") from None
+    if response.status_code in (401, 403):
+        raise HTTPException(status_code=401, detail="Сессия недействительна")
+    if response.status_code != 200:
+        raise HTTPException(status_code=503, detail="Сервис сотрудников недоступен")
+    return response.json()
+
+
+async def _active_room(chat_id: str, user_id: str, authorization: Optional[str]) -> dict:
+    await _auth_json("/api/auth/me", authorization)
+    return await messenger.require_room(database, chat_id, user_id)
 
 
 async def _verify_token_active(token: str) -> Optional[Dict[str, Any]]:
@@ -309,6 +342,8 @@ async def _kafka_consumer_loop() -> None:
                         await manager.send_to_room(f"pipeline:{pid}", {"type": "deal_event", "event": event})
                 elif entity_type == "task":
                     await manager.send_to_room(f"task:{entity_id}", {"type": "task_event", "event": event})
+                elif event_type == "user_deactivated":
+                    await manager.close_user(str(entity_id))
         except asyncio.CancelledError:
             break
         except Exception as exc:
@@ -376,10 +411,18 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                     await manager._safe_send(websocket, {"type": "error", "detail": "Неверный формат комнаты", "room": room}, room)
                     continue
                 room_type, room_entity_id = room.split(":", 1)
-                allowed, _code, detail = await _authorize_entity_access(room_type, room_entity_id, auth_header)
-                if not allowed:
-                    await manager._safe_send(websocket, {"type": "error", "detail": detail, "room": room}, room)
-                    continue
+                if room_type == "room":
+                    try:
+                        await _active_room(room_entity_id, user_id, auth_header)
+                        room = f"room:{uuid.UUID(room_entity_id)}"
+                    except HTTPException as failure:
+                        await manager._safe_send(websocket, {"type": "error", "detail": failure.detail, "room": room}, room)
+                        continue
+                else:
+                    allowed, _code, detail = await _authorize_entity_access(room_type, room_entity_id, auth_header)
+                    if not allowed:
+                        await manager._safe_send(websocket, {"type": "error", "detail": detail, "room": room}, room)
+                        continue
                 manager.subscribe(websocket, room)
     except WebSocketDisconnect:
         manager.disconnect(websocket, user_id)
@@ -425,27 +468,81 @@ async def _get_or_create_chat_id(entity_type: str, entity_id: str) -> str:
     return str(created["chat_id"])
 
 
+@app.get("/api/chats/messenger")
+async def list_messenger_rooms(
+    kind: Optional[messenger.RoomKind] = None,
+    authorization: Optional[str] = Header(None),
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    await _auth_json("/api/auth/me", authorization)
+    return {"items": await messenger.list_rooms(database, current_user.user_id, kind)}
+
+
+@app.post("/api/chats/messenger", status_code=201)
+async def create_messenger_room(
+    body: messenger.RoomCreate,
+    authorization: Optional[str] = Header(None),
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    peer_ids = {str(member_id) for member_id in body.member_ids} - {current_user.user_id}
+    name = body.name.strip()
+    if body.kind == "direct" and len(peer_ids) != 1:
+        raise HTTPException(status_code=400, detail="Выберите одного собеседника")
+    if body.kind == "group" and (not peer_ids or not name):
+        raise HTTPException(status_code=400, detail="Введите название группы и выберите участников")
+    users = await _auth_json("/api/users", authorization)
+    active_ids = {user["user_id"] for user in users["items"] if user["is_active"]}
+    if not peer_ids <= active_ids:
+        raise HTTPException(status_code=400, detail="Среди участников есть недоступные сотрудники")
+
+    members = sorted(peer_ids | {current_user.user_id})
+    chat_id = await messenger.create_room(database, body.kind, name, members)
+    for user_id in members:
+        await manager.send_to_user(user_id, {"type": "messenger_updated"})
+    return {"chat_id": chat_id, "kind": body.kind}
+
+
+@app.post("/api/chats/messenger/{chat_id}/read")
+async def read_messenger_room(
+    chat_id: uuid.UUID,
+    body: messenger.RoomRead,
+    authorization: Optional[str] = Header(None),
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    await _active_room(str(chat_id), current_user.user_id, authorization)
+    if await messenger.mark_room_read(database, chat_id, current_user.user_id, body.message_id):
+        await manager.send_to_user(current_user.user_id, {"type": "notification"})
+    return {"status": "read"}
+
+
 @app.get("/api/chats/{entity_type}/{entity_id}/messages")
 async def list_chat_messages(
     entity_type: str,
     entity_id: str,
     limit: int = Query(default=100, ge=1, le=100),
+    before: Optional[uuid.UUID] = Query(default=None),
     authorization: Optional[str] = Header(None),
     current_user: CurrentUser = Depends(get_current_user),
 ):
-    if entity_type not in ("deal", "task"):
-        raise HTTPException(status_code=400, detail="Чат поддерживается только для deal или task")
-    await _ensure_entity_access(entity_type, entity_id, authorization)
-    chat_id = await _get_or_create_chat_id(entity_type, entity_id)
+    if entity_type == "room":
+        await _active_room(entity_id, current_user.user_id, authorization)
+        chat_id = str(uuid.UUID(entity_id))
+    else:
+        await _ensure_entity_access(entity_type, entity_id, authorization)
+        chat_id = await _get_or_create_chat_id(entity_type, entity_id)
     rows = await database.fetch_all(
         """SELECT message_id, chat_id, author_id, author_name, body, mentions, created_at
            FROM activity_schema.chat_messages
            WHERE chat_id = :cid
-           ORDER BY created_at ASC
+             AND (CAST(:before AS UUID) IS NULL OR (created_at, message_id) < (
+                 SELECT created_at, message_id FROM activity_schema.chat_messages
+                 WHERE chat_id = :cid AND message_id = :before
+             ))
+           ORDER BY created_at DESC, message_id DESC
            LIMIT :limit""",
-        {"cid": chat_id, "limit": limit},
+        {"cid": chat_id, "before": before, "limit": limit + 1},
     )
-    return {"chat_id": chat_id, "items": [serialize_chat_message(r) for r in rows]}
+    return {"chat_id": chat_id, "items": [serialize_chat_message(r) for r in reversed(rows[:limit])], "has_more": len(rows) > limit}
 
 
 @app.post("/api/chats/{entity_type}/{entity_id}/messages", status_code=201)
@@ -456,48 +553,66 @@ async def post_chat_message(
     authorization: Optional[str] = Header(None),
     current_user: CurrentUser = Depends(get_current_user),
 ):
-    if entity_type not in ("deal", "task"):
-        raise HTTPException(status_code=400, detail="Чат поддерживается только для deal или task")
-    await _ensure_entity_access(entity_type, entity_id, authorization)
-    chat_id = await _get_or_create_chat_id(entity_type, entity_id)
-    allowed_mentions = await _filter_accessible_mention_users(
-        entity_type, entity_id, body.mention_user_ids, current_user.user_id, authorization
-    )
+    message = body.body.strip()
+    if not message:
+        raise HTTPException(status_code=400, detail="Введите сообщение")
+    room = None
+    if entity_type == "room":
+        room = await _active_room(entity_id, current_user.user_id, authorization)
+        chat_id = entity_id = str(uuid.UUID(entity_id))
+        recipients = [uid for uid in room["member_ids"] if uid != current_user.user_id]
+        allowed_mentions = sorted(set(body.mention_user_ids).intersection(recipients))
+    else:
+        await _ensure_entity_access(entity_type, entity_id, authorization)
+        chat_id = await _get_or_create_chat_id(entity_type, entity_id)
+        allowed_mentions = await _filter_accessible_mention_users(
+            entity_type, entity_id, body.mention_user_ids, current_user.user_id, authorization
+        )
+        recipients = allowed_mentions
 
+    notification_kind = "room_message" if room else "mention"
     msg_id = str(uuid.uuid4())
-    await database.execute(
-        """INSERT INTO activity_schema.chat_messages (message_id, chat_id, author_id, author_name, body, mentions)
-           VALUES (:mid, :cid, :aid, :aname, :body, CAST(:mentions AS jsonb))""",
-        {
-            "mid": msg_id,
-            "cid": chat_id,
-            "aid": current_user.user_id,
-            "aname": current_user.full_name,
-            "body": body.body.strip(),
-            "mentions": json.dumps(allowed_mentions),
-        },
-    )
-    row = await database.fetch_one("SELECT * FROM activity_schema.chat_messages WHERE message_id = :mid", {"mid": msg_id})
+    payload = {"entity_type": entity_type, "entity_id": entity_id, "message_id": msg_id}
+    notification_title = f"{current_user.full_name} упомянул вас в чате"
+    if room:
+        payload["room_kind"] = room["room_kind"]
+        notification_title = f"Сообщение от {current_user.full_name}"
+        if room["name"]:
+            notification_title += f" · {room['name']}"
+    notifications = [
+        {"nid": str(uuid.uuid4()), "uid": uid, "kind": notification_kind, "title": notification_title[:255], "payload": json.dumps(payload)}
+        for uid in recipients
+    ]
+    async with database.transaction():
+        row = await database.fetch_one(
+            """INSERT INTO activity_schema.chat_messages (message_id, chat_id, author_id, author_name, body, mentions)
+               VALUES (:mid, :cid, :aid, :aname, :body, CAST(:mentions AS jsonb))
+               RETURNING *""",
+            {
+                "mid": msg_id, "cid": chat_id, "aid": current_user.user_id,
+                "aname": current_user.full_name, "body": message, "mentions": json.dumps(allowed_mentions),
+            },
+        )
+        if notifications:
+            await database.execute_many(
+                """INSERT INTO activity_schema.notifications (notification_id, user_id, kind, title, payload)
+                   VALUES (:nid, :uid, :kind, :title, CAST(:payload AS jsonb))""",
+                notifications,
+            )
     msg_data = serialize_chat_message(row)
-
-    await manager.send_to_room(
-        f"{entity_type}:{entity_id}",
-        {"type": "chat_message", "entity_type": entity_type, "entity_id": entity_id, "message": msg_data},
-    )
-
-    for uid in allowed_mentions:
-        nid = str(uuid.uuid4())
-        title = f"{current_user.full_name} упомянул вас в чате"
-        payload = {"entity_type": entity_type, "entity_id": entity_id, "message_id": msg_id}
-        await database.execute(
-            """INSERT INTO activity_schema.notifications (notification_id, user_id, kind, title, payload)
-               VALUES (:nid, :uid, 'mention', :title, CAST(:payload AS jsonb))""",
-            {"nid": nid, "uid": uid, "title": title, "payload": json.dumps(payload)},
+    if room:
+        await manager.send_to_room(f"room:{chat_id}", {"type": "chat_updated", "entity_type": "room", "entity_id": chat_id})
+        await manager.send_to_user(current_user.user_id, {"type": "messenger_updated"})
+    else:
+        await manager.send_to_room(
+            f"{entity_type}:{entity_id}",
+            {"type": "chat_message", "entity_type": entity_type, "entity_id": entity_id, "message": msg_data},
         )
-        await manager.send_to_user(
-            uid,
-            {"type": "notification", "notification_id": nid, "title": title, "payload": payload},
-        )
+    for notification in notifications:
+        event = {"type": "notification"}
+        if not room:
+            event.update(notification_id=notification["nid"], title=notification["title"], payload=payload)
+        await manager.send_to_user(notification["uid"], event)
 
     return msg_data
 

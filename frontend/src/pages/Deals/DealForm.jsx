@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { api } from "../../api/client";
+import { api, can } from "../../api/client";
 import DuplicateNotice, { useDuplicateCheck } from "../../components/DuplicateNotice/DuplicateNotice";
 import RequestState from "../../components/RequestState/RequestState";
 import { useApiResource } from "../../hooks/useApiResource";
@@ -17,17 +17,20 @@ function initialValues(deal, currentUser) {
     owner_id: deal?.owner_id || currentUser.user_id,
     deadline_at: localDateInput(deal?.deadline_at),
     contract_url: deal?.contract_url || "",
-    primary_contact_id: "",
+    primary_contact_id: deal?.contacts?.find((contact) => contact.is_primary)?.contact_id || "",
   };
 }
 
 export default function DealForm({ deal, currentUser, pipelineId, stageId, onSaved, onCancel }) {
   const [original] = useState(() => initialValues(deal, currentUser));
   const [draft, setDraft] = useState(original);
+  const canSeeContacts = can(currentUser, "contacts.view");
   const usersRequest = useApiResource("/api/users");
-  const companiesRequest = useApiResource("/api/companies?limit=100");
-  const contactsRequest = useApiResource(deal ? null : "/api/contacts?limit=100");
-  const prevCompany = useApiResource(deal?.company_id ? `/api/companies/${deal.company_id}` : null);
+  const companiesRequest = useApiResource(canSeeContacts ? "/api/companies?limit=100" : null);
+  const contactsRequest = useApiResource(canSeeContacts ? "/api/contacts?limit=100" : null);
+  const prevCompany = useApiResource(canSeeContacts && deal?.company_id ? `/api/companies/${deal.company_id}` : null);
+  const currentContact = original.primary_contact_id;
+  const prevContact = useApiResource(canSeeContacts && currentContact ? `/api/contacts/${currentContact}` : null);
   const { pending, error, submit } = useSubmit();
   const set = (name, value) => setDraft((live) => ({ ...live, [name]: value }));
   const companies = companiesRequest.data?.items || [];
@@ -38,6 +41,7 @@ export default function DealForm({ deal, currentUser, pipelineId, stageId, onSav
     title: readTitle === deal?.title ? "" : readTitle,
   });
   const foundCompany = companies.some((company) => company.company_id === draft.company_id);
+  const canAssignOwner = !deal || can(currentUser, "deals.edit_all");
 
   function save(event) {
     event.preventDefault();
@@ -48,17 +52,17 @@ export default function DealForm({ deal, currentUser, pipelineId, stageId, onSav
       }
       const fields = { ...draft, title: readTitle, currency: draft.currency.trim().toUpperCase() };
       if (!fields.currency) throw new Error("Введите код валюты.");
-      if (deal) delete fields.primary_contact_id;
+      if (!canAssignOwner) delete fields.owner_id;
       const changed = deal
         ? Object.fromEntries(Object.entries(fields).filter(([key, value]) => value !== original[key]))
         : fields;
       if ("company_id" in changed) changed.company_id ||= null;
+      if ("primary_contact_id" in changed) changed.primary_contact_id ||= null;
       if ("deadline_at" in changed) changed.deadline_at = deadlineFromDate(changed.deadline_at);
 
       if (!deal) {
         changed.pipeline_id = pipelineId;
         if (stageId) changed.stage_id = stageId;
-        changed.primary_contact_id ||= null;
       }
       if (Object.keys(changed).length === 0) {
         onCancel();
@@ -104,30 +108,35 @@ export default function DealForm({ deal, currentUser, pipelineId, stageId, onSav
         </label>
       </div>
       <div className="field-pair">
-        <label className="field">
+        {canSeeContacts && <label className="field">
           Организация
           <select className="select" value={draft.company_id} onChange={(event) => set("company_id", event.target.value)}>
             <option value="">Не выбрана</option>
             {draft.company_id && !foundCompany && <option value={draft.company_id}>{prevCompany.data?.name || "Текущая организация"}</option>}
             {companies.map((item) => <option key={item.company_id} value={item.company_id}>{item.name}</option>)}
           </select>
-        </label>
+        </label>}
         <label className="field">
           Ответственный
-          <select className="select" value={draft.owner_id} onChange={(event) => set("owner_id", event.target.value)}>
+          {canAssignOwner ? <select className="select" value={draft.owner_id} onChange={(event) => set("owner_id", event.target.value)}>
             {!users.some((user) => user.user_id === draft.owner_id) && (
               <option value={draft.owner_id}>{draft.owner_id === currentUser.user_id ? currentUser.full_name : "Текущий ответственный"}</option>
             )}
             {users.filter((user) => user.is_active !== false || user.user_id === draft.owner_id).map((user) => (
               <option key={user.user_id} value={user.user_id}>{user.full_name}</option>
             ))}
-          </select>
+          </select> : <input className="input" readOnly value={users.find((user) => user.user_id === draft.owner_id)?.full_name || currentUser.full_name} />}
         </label>
       </div>
-      {!deal && <label className="field">
+      {canSeeContacts && <label className="field">
         Основной клиент
         <select className="select" value={draft.primary_contact_id} onChange={(event) => set("primary_contact_id", event.target.value)}>
           <option value="">Не выбран</option>
+          {currentContact && !contacts.some((item) => item.contact_id === currentContact) && (
+            <option value={currentContact}>{prevContact.data
+              ? `${prevContact.data.first_name || ""} ${prevContact.data.last_name || ""}`.trim()
+              : "Текущий контакт"}</option>
+          )}
           {contacts.map((item) => <option key={item.contact_id} value={item.contact_id}>{`${item.first_name} ${item.last_name}`.trim()}</option>)}
         </select>
       </label>}

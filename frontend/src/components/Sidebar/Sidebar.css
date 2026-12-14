@@ -64,6 +64,7 @@
   align-items: center;
   gap: 11px;
   width: 100%;
+  flex-shrink: 0;
   height: 38px;
   padding: 0 10px;
   border: none;
@@ -126,15 +127,13 @@
   font-size: 13px;
 }
 
-.nav-section {
-  margin: 16px 10px 6px;
-  color: var(--text-3);
-  font-size: 12px;
-  font-weight: 500;
+.nav-sublist[hidden] {
+  display: none;
 }
 
 .nav-divider {
-  margin: 10px 6px;
+  flex-shrink: 0;
+  margin: 8px 10px;
 }
 
 .pipeline-dot {

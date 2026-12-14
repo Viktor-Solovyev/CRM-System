@@ -21,7 +21,7 @@
 | `auth_service` | **`auth_service`** | Вход, JWT-токены, сотрудники, роли (`admin`, `manager`, `viewer`), профиль |
 | `board_service` | **`deals_service`** | Воронки продаж, этапы, единая сущность сделок (лид как начальная стадия оформления/подтверждения), перемещение карточек на Kanban |
 | *(в составе board)* | **`contacts_service`** | Компании, контакты, привязка к сделкам, поиск по клиентам |
-| `chat_ws_service` | **`chat_activity_ws_service`** | Лента активности (аудит событий из Kafka), внутренний чат (общие каналы и чаты по сделкам), `@упоминания`, WebSocket real-time обновления |
+| `chat_ws_service` | **`chat_activity_ws_service`** | Лента активности из Kafka, личные и групповые диалоги, чаты сделок и задач, `@упоминания` и обновления по WebSocket |
 | `gateway` (Nginx) | **`gateway` (Nginx)** | Единая точка входа для API и WebSocket |
 | `frontend` (React/Vite) | **`frontend` (React JSX + CSS)** | Клиентское приложение + Nginx reverse-proxy к `gateway` |
 
@@ -242,7 +242,7 @@ erDiagram
 | `/api/auth`, `/api/users` | `http://auth-service:8000` | Логин, регистрация сотрудников админом, профиль |
 | `/api/contacts`, `/api/companies` | `http://contacts-service:8000` | CRUD и поиск по справочникам клиентов |
 | `/api/pipelines`, `/api/deals` | `http://deals-service:8000` | Воронки, этапы, сделки, `PATCH /api/deals/{id}/move` |
-| `/api/activities`, `/api/chats`, `/api/notifications` | `http://chat-activity-ws-service:8000` | Лента активности, заметки, чаты по сделкам и общие каналы, `@упоминания` |
+| `/api/activities`, `/api/chats`, `/api/notifications` | `http://chat-activity-ws-service:8000` | Лента активности, переписка и уведомления. Личные и групповые комнаты проверяют состав участников. |
 | `/ws` | `http://chat-activity-ws-service:8000` | WebSocket (`Upgrade`, `Connection "upgrade"`) для чата, уведомлений и живого Kanban |
 
 ### Топики Apache Kafka

@@ -1,4 +1,9 @@
 export function crmFixture() {
+  const defaultColumns = [
+    { column_id: "open", name: "К выполнению", status_code: "open" },
+    { column_id: "progress", name: "В работе", status_code: "in_progress" },
+    { column_id: "done", name: "Готово", status_code: "done" },
+  ];
   const permission = { "deals.view": true, "deals.edit": true, "contacts.view": true, "contacts.edit": true, "tasks.view": true, "tasks.create": true };
   const admin = { user_id: "admin", full_name: "Демо Администратор", email: "admin@demo.example", is_active: true, permissions: { "*": true }, role_ids: ["manager"], roles: [], departments: [] };
   const staff = { user_id: "staff", full_name: "Демо Менеджер", email: "staff@demo.example", is_active: true, permissions: permission, role_ids: ["manager"], roles: [], departments: [] };
@@ -30,8 +35,8 @@ export function crmFixture() {
       email: "contact@demo.example", company_id: "company-1", company_name: "Маяк", extra_phone: "+70001110000", pdn_consent: true,
     }],
     boards: [{
-      board_id: "board-1", name: "Продажи · задачи", scope_type: "team", member_ids: ["admin", "staff"],
-      columns: [{ column_id: "open", name: "К выполнению" }, { column_id: "progress", name: "В работе" }, { column_id: "done", name: "Готово" }],
+      board_id: "board-1", name: "Продажи · задачи", scope_type: "team", creator_id: "admin",
+      member_ids: ["admin", "staff"], columns: defaultColumns,
     }],
     tasks: [
       { task_id: "task-1", title: "Собрать смету", board_id: "board-1", column_id: "open", status: "open", priority: "Средний",
@@ -78,6 +83,7 @@ export function crmFixture() {
     if (path === "/api/auth/login") return response({ user, access_token: user.user_id });
     if (path === "/api/auth/me") return response({ user });
     if (path === "/api/auth/logout") return response({ status: "ok" });
+    if (path === "/api/chats/messenger" && method === "GET") return response({ items: [] });
     if (path === "/api/users") return collection(data.users, q);
     if (path === "/api/org/roles") return collection(data.roles, q);
     if (path === "/api/org/departments") return collection(data.departments, q);
@@ -106,9 +112,14 @@ export function crmFixture() {
 
     if (path === "/api/pipelines") {
       if (method === "GET") return collection(data.pipelines, q);
-      const pipeline = { pipeline_id: `pipe-${++number}`, name: body.name, stages: body.middle_stages.map((item) => ({
+      const middle = body.middle_stages.map((item) => ({
         ...item, stage_id: `stage-${++number}`, stage_kind: "normal", is_deletable: true,
-      })) };
+      }));
+      const stages = data.pipelines[0].stages.filter((stage) => stage.stage_kind !== "normal").map((stage) => ({
+        ...stage, stage_id: `stage-${++number}`,
+      }));
+      stages.splice(1, 0, ...middle);
+      const pipeline = { pipeline_id: `pipe-${++number}`, name: body.name, stages };
       data.pipelines.push(pipeline);
       return response(pipeline, 201);
     }
@@ -117,8 +128,17 @@ export function crmFixture() {
       const pipeline = data.pipelines.find((item) => item.pipeline_id === stages[1]);
       if (method === "POST") {
         const stage = { ...body, stage_id: `stage-${++number}`, stage_kind: "normal", is_deletable: true };
-        pipeline.stages.push(stage);
+        const firstTerminal = pipeline.stages.findIndex((item) => ["won", "lost"].includes(item.stage_kind));
+        pipeline.stages.splice(firstTerminal, 0, stage);
         return response(stage, 201);
+      }
+      if (method === "PUT" && stages[2] === "reorder") {
+        pipeline.stages = body.stage_ids.map((id) => pipeline.stages.find((stage) => stage.stage_id === id));
+        return response({ items: pipeline.stages });
+      }
+      if (method === "PATCH") {
+        const stage = pipeline.stages.find((item) => item.stage_id === stages[2]);
+        return stage ? response(Object.assign(stage, body)) : none();
       }
       if (data.deals.some((deal) => deal.stage_id === stages[2])) return none(409, "Стадия занята");
       pipeline.stages = pipeline.stages.filter((stage) => stage.stage_id !== stages[2]);
@@ -172,6 +192,12 @@ export function crmFixture() {
       } else if (action === "anonymize") {
         Object.assign(record, { is_anonymized: true, first_name: "Обезличенный контакт", last_name: "", middle_name: "", phone: "", email: "" });
       } else if (method === "PATCH") {
+        if (type === "deals" && Object.hasOwn(body, "primary_contact_id")) {
+          for (const contact of record.contacts) contact.is_primary = contact.contact_id === body.primary_contact_id;
+          if (body.primary_contact_id && !record.contacts.some((contact) => contact.is_primary)) {
+            record.contacts.push({ contact_id: body.primary_contact_id, is_primary: true });
+          }
+        }
         Object.assign(record, body);
       } else if (method === "DELETE") {
         data[type] = records.filter((item) => item !== record);
@@ -180,7 +206,7 @@ export function crmFixture() {
     }
 
     if (path === "/api/boards" && method === "POST") {
-      const board = { ...body, board_id: `board-${++number}`, columns: [] };
+      const board = { ...body, board_id: `board-${++number}`, creator_id: user.user_id, columns: defaultColumns };
       data.boards.push(board);
       return response(board, 201);
     }
@@ -194,12 +220,15 @@ export function crmFixture() {
     if (path === "/api/tasks") {
       if (method === "POST") {
         const task = { ...body, task_id: `task-${++number}`, status: "open", creator_id: user.user_id };
+        if (task.board_id) task.column_id = defaultColumns[0].column_id;
         data.tasks.push(task);
         return response(task, 201);
       }
       const tasks = data.tasks.filter((task) => {
+        if (q.get("q") && !task.title.toLowerCase().includes(q.get("q").toLowerCase())) return false;
         if (q.has("board_id")) return task.board_id === q.get("board_id");
         if (q.has("deal_id")) return task.deal_id === q.get("deal_id");
+        if (q.get("scope") === "all") return true;
         if (q.get("scope") === "role") return task.assignee_role_id && !task.taken_by_user_id && user.role_ids.includes(task.assignee_role_id);
         if (q.get("scope") === "created") return task.creator_id === user.user_id;
         return task.assignee_user_id === user.user_id || task.taken_by_user_id === user.user_id;
@@ -213,7 +242,12 @@ export function crmFixture() {
       if (taskPath[2]) {
         if (task.taken_by_user_id) return none(409, "Задача уже взята");
         Object.assign(task, { taken_by_user_id: user.user_id, status: "in_progress" });
-      } else Object.assign(task, body);
+      } else if (method === "PATCH") {
+        Object.assign(task, body);
+      }
+      if (task.board_id && (taskPath[2] || body?.status)) {
+        task.column_id = body?.column_id || defaultColumns.find((column) => column.status_code === task.status)?.column_id;
+      }
       return response(task);
     }
 
@@ -248,6 +282,9 @@ export function crmFixture() {
 
   return {
     data,
+    disconnectRoom: (room) => Promise.all(
+      [...sockets].filter((connection) => connection.rooms.has(room)).map(({ ws }) => ws.close({ code: 1012 })),
+    ),
     async setup(page, userId = "admin") {
       if (userId) await page.addInitScript((id) => {
         if (!localStorage.getItem("crm_auth_token")) localStorage.setItem("crm_auth_token", id);

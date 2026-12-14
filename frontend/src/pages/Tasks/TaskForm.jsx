@@ -1,12 +1,12 @@
 import { useState } from "react";
-import { api } from "../../api/client";
+import { api, can } from "../../api/client";
 import RequestState from "../../components/RequestState/RequestState";
 import { useApiResource } from "../../hooks/useApiResource";
 import { useSubmit } from "../../hooks/useSubmit";
 import { deadlineFromDate } from "../../utils/format";
 import { toast } from "../../utils/toast";
 
-export default function TaskForm({ linkedDeal, onCreated, onCancel }) {
+export default function TaskForm({ linkedDeal, currentUser, onCreated, onCancel }) {
   const [draft, setDraft] = useState({
     title: "", description: "", priority: "Средний", deadline_at: "",
     deal_id: linkedDeal?.deal_id || "", board_id: "", assignee_user_id: "", assignee_role_id: "",
@@ -14,7 +14,8 @@ export default function TaskForm({ linkedDeal, onCreated, onCancel }) {
   const usersRequest = useApiResource("/api/users");
   const rolesRequest = useApiResource("/api/org/roles");
   const boardsRequest = useApiResource("/api/boards");
-  const dealsRequest = useApiResource(linkedDeal ? null : "/api/deals?status=open");
+  const canLinkDeal = can(currentUser, "deals.view");
+  const dealsRequest = useApiResource(!linkedDeal && canLinkDeal ? "/api/deals?status=open" : null);
   const { pending, error, submit } = useSubmit();
   const set = (name, value) => setDraft((current) => ({ ...current, [name]: value }));
   const setAssignee = (assignee_user_id, assignee_role_id) => setDraft((current) => ({ ...current, assignee_user_id, assignee_role_id }));
@@ -29,7 +30,6 @@ export default function TaskForm({ linkedDeal, onCreated, onCancel }) {
       submit(async () => {
         const title = draft.title.trim();
         if (!title) throw new Error("Введите название задачи.");
-        const board = boardsRequest.data?.items?.find((item) => item.board_id === draft.board_id);
         const task = await api("/api/tasks", {
           method: "POST",
           body: {
@@ -38,7 +38,6 @@ export default function TaskForm({ linkedDeal, onCreated, onCancel }) {
             deadline_at: deadlineFromDate(draft.deadline_at),
             deal_id: draft.deal_id || null,
             board_id: draft.board_id || null,
-            column_id: board?.columns[0]?.column_id || null,
             assignee_user_id: draft.assignee_user_id || null,
             assignee_role_id: draft.assignee_role_id || null,
           },
@@ -72,14 +71,14 @@ export default function TaskForm({ linkedDeal, onCreated, onCancel }) {
         </label>
       </div>
       <div className="field-pair">
-        <label className="field">
+        {(linkedDeal || canLinkDeal) && <label className="field">
           Сделка
           <select className="select" value={draft.deal_id} disabled={Boolean(linkedDeal)} onChange={(event) => set("deal_id", event.target.value)}>
             {linkedDeal
               ? <option value={linkedDeal.deal_id}>{linkedDeal.title}</option>
               : <><option value="">Без сделки</option>{options(dealsRequest, "deal_id", "title")}</>}
           </select>
-        </label>
+        </label>}
         <label className="field">
           Общая доска
           <select className="select" value={draft.board_id} onChange={(event) => set("board_id", event.target.value)}>

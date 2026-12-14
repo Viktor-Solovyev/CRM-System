@@ -5,6 +5,17 @@ import { useSubmit } from "../../hooks/useSubmit";
 import { toast } from "../../utils/toast";
 
 const DEFAULT_ROLE_PERMISSIONS = { "deals.view": true, "contacts.view": true, "tasks.view": true };
+const ROLE_PERMISSIONS = [
+  ["deals.view", "Просмотр сделок"],
+  ["deals.edit", "Создание и редактирование своих сделок"],
+  ["deals.edit_all", "Редактирование всех сделок и смена ответственного"],
+  ["pipelines.manage", "Настройка воронок"],
+  ["contacts.view", "Просмотр клиентов"],
+  ["contacts.edit", "Редактирование клиентов"],
+  ["tasks.view", "Просмотр задач"],
+  ["tasks.create", "Создание задач"],
+  ["tasks.boards.manage", "Управление досками задач"],
+];
 
 function DepartmentFields({ value, onChange, departments, users, currentId }) {
   const excluded = new Set(currentId ? [currentId] : []);
@@ -108,8 +119,7 @@ export function RoleEditor({ role, onSaved, onClose }) {
         <fieldset className="option-group">
           <legend>Основные права</legend>
           <div className="option-group-items">
-            {[["deals.view", "Просмотр сделок"], ["deals.edit", "Редактирование сделок"], ["contacts.view", "Просмотр клиентов"],
-              ["contacts.edit", "Редактирование клиентов"], ["tasks.view", "Просмотр задач"], ["tasks.create", "Создание задач"]].map(([key, label]) => (
+            {ROLE_PERMISSIONS.map(([key, label]) => (
               <label key={key}>
                 <input type="checkbox" checked={Boolean(value.permissions[key])} onChange={(event) => setValue({
                   ...value, permissions: { ...value.permissions, [key]: event.target.checked },

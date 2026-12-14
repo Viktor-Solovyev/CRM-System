@@ -14,6 +14,8 @@ import Contacts from "./pages/Contacts/Contacts";
 import AllDeals from "./pages/Deals/AllDeals";
 import DealDetails from "./pages/Deals/DealDetails";
 import DealsBoard from "./pages/Deals/DealsBoard";
+import Messenger from "./pages/Messenger/Messenger";
+import { messengerSections } from "./pages/Messenger/sections";
 import Profile from "./pages/Profile/Profile";
 import Tasks from "./pages/Tasks/Tasks";
 import { toast } from "./utils/toast";
@@ -27,12 +29,14 @@ const ROUTES = {
   "tasks-new": ["/tasks/new", "Задачи / Создать задачу"],
   contacts: ["/contacts", "Клиенты"],
   companies: ["/companies", "Организации"],
-  company: ["/company", "Компания и сотрудники"],
+  company: ["/company", "Компания"],
+  messenger: ["/messenger", "Мессенджер"],
   profile: ["/profile", "Профиль"],
 };
 
 function routeFor(path) {
   if (path.startsWith("/tasks/boards/")) return "tasks-boards";
+  if (/^\/messenger(?:\/[^/]+)?\/?$/.test(path)) return "messenger";
   return Object.keys(ROUTES).find((id) => ROUTES[id][0] === path) || "deals";
 }
 
@@ -62,6 +66,10 @@ export default function App() {
   const pipelinesRequest = useApiResource(can(currentUser, "deals.view") ? "/api/pipelines" : null);
   const pipelines = pipelinesRequest.data?.items || [];
   const selectedPipelineId = query.get("pipeline") || pipelines[0]?.pipeline_id || "";
+  const chatSections = messengerSections(currentUser);
+  const chatSectionId = readPathID(parentPath, /^\/messenger\/([^/]+)\/?$/);
+  const chatSection = chatSections.find(({ id }) => id === chatSectionId) || chatSections[0];
+  const companyTab = ["employees", "roles"].includes(query.get("tab")) ? query.get("tab") : "structure";
 
   useEffect(() => {
     document.body.classList.toggle("light-theme", theme === "light");
@@ -126,8 +134,16 @@ export default function App() {
     });
   }
 
-  function openNotification({ entity_type: type, entity_id: id }) {
-    if (type === "deal" && can(currentUser, "deals.view")) openDeal(id, "chat");
+  function openMessenger(section = "direct", chatId = "", personId = "") {
+    const params = new URLSearchParams();
+    if (chatId) params.set("chat", chatId);
+    if (personId) params.set("person", personId);
+    navigate(`/messenger/${section}${params.size ? `?${params}` : ""}`);
+  }
+
+  function openNotification({ entity_type: type, entity_id: id, room_kind: kind }) {
+    if (type === "room") openMessenger(kind === "group" ? "group" : "direct", id);
+    else if (type === "deal" && can(currentUser, "deals.view")) openDeal(id, "chat");
     else if (type === "task" && can(currentUser, "tasks.view")) {
       navigate(`/tasks/my?task=${encodeURIComponent(id)}&tab=chat`);
     } else {
@@ -155,6 +171,8 @@ export default function App() {
         pipelines={pipelines}
         selectedPipelineId={selectedPipelineId}
         onSelectPipeline={(id) => navigate(`/deals?pipeline=${encodeURIComponent(id)}`)}
+        messengerSection={chatSection.id}
+        onSelectMessenger={openMessenger}
         currentUser={currentUser}
       />
       <div className="app-main">
@@ -188,14 +206,25 @@ export default function App() {
             <Tasks key={route} mode={route.slice(6)} currentUser={currentUser} onNavigate={showRoute} boardId={boardId}
               onBoardChange={(id) => navigate(id ? `/tasks/boards/${encodeURIComponent(id)}` : "/tasks/boards")}
               notificationTaskId={route === "tasks-my" ? query.get("task") : null}
-              onCloseNotification={() => changeQuery({ task: "", tab: "" })}
+              notificationTaskTab={query.get("tab") === "details" ? "details" : "chat"}
+              onCloseNotification={() => state?.fromMessenger ? window.history.back() : changeQuery({ task: "", tab: "" })}
             />
           )}
           {route === "contacts" && <Contacts currentUser={currentUser} />}
           {route === "companies" && <Companies currentUser={currentUser} />}
-          {route === "company" && <Company canManage={can(currentUser, "*")} canInvite={can(currentUser, "users.invite")}
+          {route === "company" && <Company tab={companyTab} departmentId={query.get("department") || ""}
+            onTabChange={(tab, department) => changeQuery({ tab: tab === "structure" ? "" : tab, department }, { replace: false })}
+            onWrite={(id) => openMessenger("direct", "", id)}
+            canManage={can(currentUser, "*")} canInvite={can(currentUser, "users.invite")}
             currentUserId={currentUser.user_id}
             onCurrentUserChanged={(user) => { if (user?.user_id === currentUser.user_id) setCurrentUser(user); }} />}
+          {route === "messenger" && <Messenger section={chatSection} sections={chatSections} currentUser={currentUser}
+            activeId={query.get("chat") || ""} person={chatSection.id === "direct" ? query.get("person") : ""}
+            onSection={openMessenger} onChat={(id) => openMessenger(chatSection.id, id)}
+            onOpenRecord={(type, id) => {
+              if (type === "deal") openDeal(id);
+              else navigate(`/tasks/my?task=${encodeURIComponent(id)}&tab=details`, { state: { fromMessenger: true } });
+            }} />}
           {route === "profile" && (
             <Profile currentUser={currentUser} onUserUpdated={setCurrentUser} theme={theme} onToggleTheme={toggleTheme} onLogout={handleLogout} />
           )}

@@ -12,7 +12,7 @@ import { useWebSocket } from "../../hooks/useWebSocket";
 import { formatDay, formatMoney, isOverdue } from "../../utils/format";
 import { toast } from "../../utils/toast";
 import DealForm from "./DealForm";
-import { moveDeal } from "./dealApi";
+import { canCreateDeal, canEditDeal, moveDeal } from "./dealApi";
 
 import PipelineSettings, { NewPipeline } from "./PipelineSettings";
 
@@ -35,7 +35,7 @@ export default function DealsBoard({
   const [showSettings, setShowSettings] = useState(false);
   const activePipeline = pipelines.find((item) => item.pipeline_id === selectedPipelineId) || pipelines[0];
   const pipelineId = activePipeline?.pipeline_id;
-  const canEdit = can(currentUser, "deals.edit");
+  const canCreate = canCreateDeal(currentUser);
   const canManage = can(currentUser, "pipelines.manage");
   const deals = usePagedCollection(pipelineId ? `/api/deals?pipeline_id=${encodeURIComponent(pipelineId)}` : null, revision);
   const users = useApiResource(pipelineId ? "/api/users" : null).data?.items || [];
@@ -81,7 +81,7 @@ export default function DealsBoard({
           </div>}
           {canManage && pipelineId && <button className="btn btn-sm" onClick={() => setShowSettings(true)}>Стадии</button>}
           {canManage && <button className="btn btn-sm" onClick={() => setOpenNewPipeline(true)}>+ Воронка</button>}
-          {canEdit && pipelineId && <button className="btn btn-primary btn-sm" onClick={() => setCreate({ pipelineId })}>+ Сделка</button>}
+          {canCreate && pipelineId && <button className="btn btn-primary btn-sm" onClick={() => setCreate({ pipelineId })}>+ Сделка</button>}
         </div>
       </div>
       {change.error && <p className="notice notice-error" role="alert">{change.error}</p>}
@@ -91,8 +91,9 @@ export default function DealsBoard({
           columns={columns}
           itemsByColumn={byColumn}
           getItemId={(item) => item.deal_id}
-          onMove={canEdit && !change.pending ? handleMove : undefined}
-          onCreateInColumn={canEdit ? (stageId) => setCreate({ pipelineId, stageId }) : undefined}
+          onMove={canCreate && !change.pending ? handleMove : undefined}
+          canMoveItem={(deal) => canEditDeal(currentUser, deal)}
+          onCreateInColumn={canCreate ? (stageId) => setCreate({ pipelineId, stageId }) : undefined}
           createLabel="+ Добавить сделку"
           renderColumnMeta={(_column, items) => {
             const total = columnAmounts(items);

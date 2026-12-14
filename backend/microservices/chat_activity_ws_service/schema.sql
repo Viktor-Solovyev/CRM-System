@@ -22,8 +22,32 @@ CREATE TABLE IF NOT EXISTS activity_schema.chats (
     )
 );
 
+ALTER TABLE activity_schema.chats
+    ADD COLUMN IF NOT EXISTS room_kind VARCHAR(12),
+    ADD COLUMN IF NOT EXISTS name VARCHAR(120),
+    ADD COLUMN IF NOT EXISTS direct_key TEXT;
+
+ALTER TABLE activity_schema.chats
+    DROP CONSTRAINT IF EXISTS chk_chat_owner,
+    ADD CONSTRAINT chk_chat_owner CHECK (
+        (room_kind IS NULL AND name IS NULL AND direct_key IS NULL
+            AND ((deal_id IS NOT NULL) <> (task_id IS NOT NULL)))
+        OR
+        (room_kind IS NOT NULL AND deal_id IS NULL AND task_id IS NULL AND (
+            (room_kind = 'direct' AND direct_key IS NOT NULL AND name IS NULL)
+            OR (room_kind = 'group' AND direct_key IS NULL AND name IS NOT NULL AND length(btrim(name)) > 0)
+        ))
+    );
+
 CREATE UNIQUE INDEX IF NOT EXISTS uq_chats_deal ON activity_schema.chats (deal_id) WHERE deal_id IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS uq_chats_task ON activity_schema.chats (task_id) WHERE task_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_chats_direct ON activity_schema.chats (direct_key);
+
+CREATE TABLE IF NOT EXISTS activity_schema.chat_members (
+    chat_id UUID NOT NULL REFERENCES activity_schema.chats(chat_id) ON DELETE CASCADE,
+    user_id UUID NOT NULL,
+    PRIMARY KEY (chat_id, user_id)
+);
 
 CREATE TABLE IF NOT EXISTS activity_schema.chat_messages (
     message_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -47,4 +71,8 @@ CREATE TABLE IF NOT EXISTS activity_schema.notifications (
 
 CREATE INDEX IF NOT EXISTS idx_activities_entity ON activity_schema.activities (entity_type, entity_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_chat_messages_chat ON activity_schema.chat_messages (chat_id, created_at ASC);
+CREATE INDEX IF NOT EXISTS idx_chat_members_user ON activity_schema.chat_members (user_id, chat_id);
 CREATE INDEX IF NOT EXISTS idx_notifications_user ON activity_schema.notifications (user_id, is_read, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_notifications_unread_room
+    ON activity_schema.notifications (user_id, (payload ->> 'entity_id'), created_at)
+    WHERE kind = 'room_message' AND is_read = FALSE;

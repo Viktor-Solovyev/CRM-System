@@ -1,0 +1,153 @@
+.company-page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.company-page .page-head { margin-bottom: 0; }
+
+.company-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.company-filters,
+.company-person,
+.company-role-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.company-filters { flex-wrap: wrap; }
+.company-filters .input { flex: 1 1 200px; max-width: 380px; }
+.company-filters .select { flex: 0 1 245px; }
+.company-person { min-width: 185px; }
+.company-person-actions { min-width: 225px; }
+
+.company-role-row {
+  justify-content: space-between;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.company-role-row:last-child { border-bottom: 0; }
+.company-role-row p { margin-top: 3px; }
+
+.org-canvas {
+  overflow: auto;
+  padding: 28px 20px;
+  background-color: var(--bg);
+  background-image: radial-gradient(var(--line) 0.7px, transparent 0.7px);
+  background-size: 16px 16px;
+}
+
+.org-chart,
+.org-branch {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.org-chart { width: max-content; min-width: 100%; }
+.org-empty { margin-top: 18px; text-align: center; }
+
+.org-branches {
+  display: flex;
+  justify-content: center;
+  position: relative;
+  padding-top: 20px;
+}
+
+.org-branches::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 50%;
+  height: 20px;
+  border-left: 1px solid var(--line-strong);
+}
+
+.org-branch { position: relative; padding: 20px 10px 0; }
+
+.org-branch::before,
+.org-branch::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  width: 50%;
+  height: 20px;
+  border-top: 1px solid var(--line-strong);
+}
+
+.org-branch::before { right: 50%; }
+.org-branch::after { left: 50%; border-left: 1px solid var(--line-strong); }
+.org-branch:first-child::before,
+.org-branch:last-child::after { border-top-color: transparent; }
+
+.org-card {
+  width: 220px;
+  max-width: 100%;
+  overflow: hidden;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-lg);
+  background: var(--surface);
+}
+
+.org-card-root { border-color: var(--accent); }
+.org-card-root .org-card-head { background: var(--accent-soft); color: var(--accent-text); }
+
+.org-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 7px 10px 7px 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-2);
+}
+
+.org-card-head h2 { flex: 1; font-size: 14px; overflow-wrap: anywhere; }
+.org-card-head > .icon { color: var(--accent-text); }
+.org-card-lead { display: flex; align-items: center; gap: 8px; min-height: 56px; padding: 8px 12px; }
+.org-card-lead > div > :is(span, strong) { display: block; overflow-wrap: anywhere; }
+.org-card-lead .muted { font-size: 11px; line-height: 16px; }
+.org-card-lead strong { font-size: 13px; }
+
+.org-card-members {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 42px;
+  padding: 8px 12px;
+  color: var(--accent-text);
+  background: none;
+  border: 0;
+  border-top: 1px solid var(--line);
+  text-align: left;
+  font-size: 12px;
+}
+
+.org-card-root .org-card-members { border-top: 0; }
+.org-card-members:hover { background: var(--surface-2); }
+.org-card-members > .icon { margin-left: auto; flex-shrink: 0; }
+.org-member-count { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.org-avatars { display: inline-flex; flex-shrink: 0; padding-left: 3px; }
+.org-avatars .avatar { margin-left: -3px; border: 1px solid var(--surface); }
+
+@media (max-width: 700px) {
+  .org-canvas { padding: 14px 10px; }
+  .org-chart { width: 100%; align-items: stretch; }
+  .org-card { width: min(100%, 300px); }
+  .org-branches { display: block; margin-left: 8px; padding-top: 0; border-left: 1px solid var(--line-strong); }
+  .org-branches::before,
+  .org-branch::after { display: none; }
+  .org-branch { align-items: stretch; padding: 10px 0 0 9px; }
+  .org-branch::before { top: 28px; left: 0; width: 9px; height: 0; }
+  .org-branch:first-child::before { border-top-color: var(--line-strong); }
+  .company-person-actions { min-width: 132px; }
+}

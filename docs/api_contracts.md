@@ -80,7 +80,7 @@
 | Метод и путь | Назначение |
 | :--- | :--- |
 | `GET/POST /api/boards`, `PUT /api/boards/{id}/members` | Общие доски задач (`member_ids` возвращается для досок, доступных для управления; `columns` содержат `status_code`: `"open" \| "in_progress" \| "done" \| null`) |
-| `GET /api/tasks` | Выборка задач (`scope=my\|role\|created\|all`, `board_id`, `deal_id`, `status`, `limit`, `offset`) |
+| `GET /api/tasks` | Выборка задач (`scope=my\|role\|created\|all`, `board_id`, `deal_id`, `status`, `q` по названию, `limit`, `offset`) |
 | `GET /api/tasks/{id}` | Получение одной задачи с проверкой прав доступа (`403` / `404`) |
 | `POST /api/tasks`, `PATCH/DELETE /api/tasks/{id}` | Создание, обновление (синхронизация `column_id` и `status`), удаление |
 | `POST /api/tasks/{id}/claim` | Атомарное взятие задачи авторской роли (`WHERE taken_by_user_id IS NULL AND status <> 'done'`, перенос колонки в «В работе») |
@@ -113,8 +113,22 @@
 | :--- | :--- |
 | `GET /api/activities?entity_type=&entity_id=` | Лента изменений по сделке/задаче (с проверкой доступа к объекту) |
 | `GET/POST /api/chats/{entity_type}/{entity_id}/messages` | Сообщения отдельного чата сделки/задачи и `@упоминания` (уведомление уходит только активному сотруднику с доступом к объекту) |
+| `GET /api/chats/messenger?kind=direct\|group` | Личные и групповые диалоги текущего участника. Каждый элемент содержит `chat_id`, `kind`, `name`, `member_ids`, `last_message`, `last_message_at` и `unread_count`. Без `kind` возвращаются оба вида. |
+| `POST /api/chats/messenger` | Создание диалога. Поля `kind`, `member_ids` (активные собеседники), `name` (обязательно для группы). Автор включается автоматически. Повторный личный диалог возвращает существующий `chat_id`. |
+| `GET/POST /api/chats/room/{chat_id}/messages` | История и отправка сообщения участником. История всех чатов поддерживает `limit` и `before` с ID самого раннего загруженного сообщения. `has_more` показывает наличие предыдущих сообщений. |
+| `POST /api/chats/messenger/{chat_id}/read` | Отметить уведомления комнаты прочитанными по указанное сообщение включительно. Тело запроса `{"message_id":"uuid"}`. |
 | `GET /api/notifications`, `POST /api/notifications/{id}/read` | Уведомления пользователя (`payload` возвращается объектом JSON `{entity_type, entity_id, message_id}`) |
 | `WS /ws?token=<jwt>` | Real-time обновления доски, истории, чата и уведомлений |
+
+**Пример запроса создания личного диалога**
+
+```json
+{"kind":"direct","member_ids":["0c282c78-acb4-42ee-bf23-50843b4980d4"]}
+```
+
+Для группы передаются `"kind":"group"`, название и участники. При неверном составе сервер возвращает `400`, неучастник получает `404` на запрос истории. Ответ создания содержит `chat_id` и `kind`.
+
+Подписка `room:{chat_id}` доступна участникам. После сохранения сообщения сервер посылает в комнату `chat_updated`, а клиенты перечитывают историю с проверкой активной сессии. На создание диалога приходит персональное событие `messenger_updated`. Уведомления о новых сообщениях имеют `payload.entity_type = "room"`, `entity_id`, `message_id` и `room_kind`.
 
 ---
 

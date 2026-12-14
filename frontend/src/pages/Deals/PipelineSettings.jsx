@@ -65,28 +65,89 @@ export function NewPipeline({ onClose, onCreated }) {
   );
 }
 
+function EditStage({ stage, url, onClose, onSaved }) {
+  const [value, setValue] = useState({ name: stage.name, color: stage.color });
+  const { pending, error, submit } = useSubmit();
+  const close = () => { if (!pending) onClose(); };
+
+  return (
+    <Modal title={`Редактирование стадии · ${stage.name}`} onClose={close}>
+      <form className="form-stack" onSubmit={(event) => {
+        event.preventDefault();
+        submit(async () => {
+          await api(url, { method: "PATCH", body: { ...value, name: value.name.trim() } });
+          onSaved();
+          onClose();
+          toast("Стадия обновлена");
+        });
+      }}>
+        <div className="stage-inputs">
+          <StageInputs stage={value} label="Название стадии" onChange={setValue} />
+        </div>
+        {error && <p className="notice notice-error" role="alert">{error}</p>}
+        <div className="form-actions">
+          <button type="button" className="btn" disabled={pending} onClick={close}>Отмена</button>
+          <button className="btn btn-primary" disabled={pending || !value.name.trim()}>Сохранить</button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
 export default function PipelineSettings({ pipeline, onClose, onChanged }) {
   const [stage, setStage] = useState(EMPTY_STAGE);
+  const [editingStage, setEditingStage] = useState(null);
   const [deleteStage, setDeleteStage] = useState(null);
+  const [draftStages, setDraftStages] = useState(null);
   const { pending, error, submit } = useSubmit();
   const url = `/api/pipelines/${pipeline.pipeline_id}/stages`;
+  const stages = draftStages || pipeline.stages;
+
+  function moveStage(from, to) {
+    const next = [...stages];
+    const [item] = next.splice(from, 1);
+    next.splice(to, 0, item);
+    setDraftStages(next);
+  }
+
+  const saveOrder = () => submit(async () => {
+    await api(`${url}/reorder`, { method: "PUT", body: { stage_ids: stages.map((item) => item.stage_id) } });
+    setDraftStages(null);
+    onChanged();
+    toast("Порядок стадий сохранён");
+  });
+
   return (
     <Modal title={`Стадии · ${pipeline.name}`} width={620} onClose={() => { if (!pending) onClose(); }}>
       <div className="form-stack">
         <ul className="form-stack">
-          {pipeline.stages.map((item) => (
+          {stages.map((item, index) => (
             <li className="panel linked-task" key={item.stage_id}>
               <span className="stage-dot" style={{ backgroundColor: item.color }} />
               <strong>{item.name}</strong>
-              {item.is_deletable && item.stage_kind === "normal"
-                ? <button type="button" className="btn btn-danger btn-sm push-end" onClick={() => setDeleteStage(item)} aria-label={`Удалить стадию ${item.name}`}>Удалить</button>
-                : <span className="muted push-end">Системная стадия</span>}
+              <div className="form-actions push-end">
+                {item.stage_kind === "normal" && <>
+                  <button type="button" className="btn btn-sm" aria-label={`Поднять стадию ${item.name}`}
+                    disabled={pending || stages[index - 1]?.stage_kind !== "normal"} onClick={() => moveStage(index, index - 1)}>↑</button>
+                  <button type="button" className="btn btn-sm" aria-label={`Опустить стадию ${item.name}`}
+                    disabled={pending || stages[index + 1]?.stage_kind !== "normal"} onClick={() => moveStage(index, index + 1)}>↓</button>
+                </>}
+                {item.stage_kind !== "normal" && <span className="muted">Системная стадия</span>}
+                <button type="button" className="btn btn-sm" disabled={pending || Boolean(draftStages)}
+                  aria-label={`Редактировать стадию ${item.name}`} onClick={() => setEditingStage(item)}>Редактировать</button>
+                {item.is_deletable && item.stage_kind === "normal" && <button type="button" className="btn btn-danger btn-sm" disabled={pending || Boolean(draftStages)}
+                  aria-label={`Удалить стадию ${item.name}`} onClick={() => setDeleteStage(item)}>Удалить</button>}
+              </div>
             </li>
           ))}
         </ul>
+        {draftStages && <div className="form-actions">
+          <button type="button" className="btn" disabled={pending} onClick={() => setDraftStages(null)}>Отменить перестановку</button>
+          <button type="button" className="btn btn-primary" disabled={pending} onClick={saveOrder}>Сохранить порядок</button>
+        </div>}
         <form className="form-stack" onSubmit={(event) => {
           event.preventDefault();
-          if (!stage.name.trim()) return;
+          if (draftStages || !stage.name.trim()) return;
           submit(async () => {
             await api(url, { method: "POST", body: { ...stage, name: stage.name.trim() } });
             setStage(EMPTY_STAGE);
@@ -96,11 +157,13 @@ export default function PipelineSettings({ pipeline, onClose, onChanged }) {
         }}>
           <div className="stage-inputs">
             <StageInputs stage={stage} label="Новая стадия" onChange={setStage} />
-            <button className="btn btn-primary" disabled={pending || !stage.name.trim()}>Добавить стадию</button>
+            <button className="btn btn-primary" disabled={pending || Boolean(draftStages) || !stage.name.trim()}>Добавить стадию</button>
           </div>
-          {error && <p className="notice notice-error" role="alert">{error}</p>}
         </form>
+        {error && <p className="notice notice-error" role="alert">{error}</p>}
       </div>
+      {editingStage && <EditStage stage={editingStage} url={`${url}/${editingStage.stage_id}`}
+        onSaved={onChanged} onClose={() => setEditingStage(null)} />}
       {deleteStage && (
         <ConfirmAction title="Удаление стадии" buttonLabel="Удалить стадию" onClose={() => setDeleteStage(null)}
           onConfirm={async () => {

@@ -20,6 +20,8 @@ export default function BoardEditor({ board, onClose, onSaved }) {
   const { pending, error, submit } = useSubmit();
   const close = () => { if (!pending) onClose(); };
   const set = (field, data) => setValue((current) => ({ ...current, [field]: data }));
+  const needsDepartment = !board && value.scope_type === "department";
+  const ready = users.data && (!needsDepartment || (departments.data && value.department_id));
 
   return (
     <Modal title={board ? `Участники · ${board.name}` : "Новая доска задач"} width={550} onClose={close}>
@@ -30,7 +32,6 @@ export default function BoardEditor({ board, onClose, onSaved }) {
           event.preventDefault();
           submit(async () => {
             if (!board && value.name.trim().length < 2) throw new Error("Введите название доски.");
-            if (!board && value.scope_type === "department" && !value.department_id) throw new Error("Выберите отдел.");
             await api(board ? `/api/boards/${board.board_id}/members` : "/api/boards", {
               method: board ? "PUT" : "POST",
               body: board ? { member_ids: value.member_ids } : {
@@ -55,7 +56,7 @@ export default function BoardEditor({ board, onClose, onSaved }) {
                 <option value="team">Команда</option><option value="department">Отдел</option><option value="company">Компания</option>
               </select>
             </label>
-            {value.scope_type === "department" && <>
+            {needsDepartment && <>
               <label className="field">Отдел
                 <select className="select" required value={value.department_id} onChange={(event) => set("department_id", event.target.value)}>
                   <option value="">Выберите отдел</option>
@@ -73,7 +74,7 @@ export default function BoardEditor({ board, onClose, onSaved }) {
           {error && <p className="notice notice-error" role="alert">{error}</p>}
           <div className="form-actions">
             <button type="button" className="btn" disabled={pending} onClick={close}>Отмена</button>
-            <button className="btn btn-primary" disabled={pending || !users.data}>{board ? "Сохранить" : "Создать"}</button>
+            <button className="btn btn-primary" disabled={pending || !ready}>{board ? "Сохранить" : "Создать"}</button>
           </div>
         </form>
       )}

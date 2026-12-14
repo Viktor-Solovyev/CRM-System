@@ -12,6 +12,7 @@ export default function KanbanBoard({
   renderColumnMeta,
   renderCard,
   onMove,
+  canMoveItem,
   onCreateInColumn,
   createLabel = "+ Добавить",
 }) {
@@ -27,6 +28,7 @@ export default function KanbanBoard({
             key={col.id}
             className={`kanban-col ${overColId === col.id ? "drag-over" : ""}`}
             onDragOver={(e) => {
+              if (!draggedItem || !onMove) return;
               e.preventDefault();
               if (overColId !== col.id) setOverColId(col.id);
             }}
@@ -34,7 +36,7 @@ export default function KanbanBoard({
             onDrop={(e) => {
               e.preventDefault();
               setOverColId(null);
-              if (draggedItem && draggedItem.colId !== col.id) {
+              if (draggedItem && draggedItem.colId !== col.id && (!canMoveItem || canMoveItem(draggedItem.item))) {
                 onMove?.(draggedItem.item, col.id, colItems);
               }
               setDraggedItem(null);
@@ -54,11 +56,20 @@ export default function KanbanBoard({
             <div className="kanban-col-body">
               {colItems.map((item) => {
                 const id = getItemId(item);
+                const movable = Boolean(onMove && (!canMoveItem || canMoveItem(item)));
                 return (
                   <div
                     key={id}
-                    draggable={Boolean(onMove)}
-                    onDragStart={() => setDraggedItem({ item, colId: col.id })}
+                    draggable={movable}
+                    onDragStart={(event) => {
+                      if (!movable) {
+                        event.preventDefault();
+                        return;
+                      }
+                      event.dataTransfer.setData("text/plain", id);
+                      event.dataTransfer.effectAllowed = "move";
+                      setDraggedItem({ item, colId: col.id });
+                    }}
                     onDragEnd={() => {
                       setDraggedItem(null);
                       setOverColId(null);

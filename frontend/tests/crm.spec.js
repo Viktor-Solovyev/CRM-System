@@ -5,6 +5,7 @@ test("приглашение сотрудника и сохранение все
   const fixture = crmFixture();
   await fixture.setup(page);
   await page.goto("/company");
+  await page.getByRole("button", { name: "Пригласить сотрудника", exact: true }).click();
   await page.getByRole("textbox", { name: "Email сотрудника" }).fill("new@demo.example");
   await page.getByRole("checkbox", { name: "Менеджер", exact: true }).check();
   await page.getByRole("checkbox", { name: "Юрист", exact: true }).check();
@@ -23,6 +24,7 @@ test("приглашение сотрудника и сохранение все
     await recipient.getByRole("button", { name: "Активировать аккаунт" }).click();
     await expect(recipient).toHaveURL(/\/deals$/);
     await page.reload();
+    await page.getByRole("button", { name: "Сотрудники", exact: true }).click();
     const row = page.getByRole("row").filter({ hasText: "Новый сотрудник" });
     await row.getByRole("button", { name: "Назначения" }).click();
     const dialog = page.getByRole("dialog");
@@ -140,6 +142,7 @@ test("редактирование сделки, URL, задачи сделки 
   await expect(page.getByRole("textbox", { name: "Поиск сделок" })).toHaveValue("Оборудование");
   await expect(page.getByRole("row").filter({ hasText: "Оборудование для офиса" })).toContainText(/1\s600,5/);
   await page.getByRole("button", { name: "Воронки сделок" }).click();
+  await page.getByRole("navigation", { name: "Главное меню" }).getByRole("button", { name: "Основная воронка", exact: true }).click();
   await page.getByRole("button", { name: "Список", exact: true }).click();
   await page.getByRole("button", { name: "Оборудование для офиса", exact: true }).click();
   await dialog.getByRole("combobox", { name: "Новая стадия" }).selectOption("won");
@@ -183,6 +186,17 @@ test("контакты и реквизиты сохраняются целико
   await anonymize.getByRole("button", { name: "Обезличить контакт" }).click();
   await expect(details.getByText("Контакт обезличен")).toBeVisible();
   await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Анна", exact: true }).click();
+  await details.getByRole("button", { name: "Удалить", exact: true }).click();
+  const remove = page.getByRole("dialog", { name: "Удаление карточки" });
+  await expect(remove.getByText("Анна", { exact: true })).toBeVisible();
+  await remove.getByRole("button", { name: "Отмена" }).click();
+  await expect(details).toBeVisible();
+  await details.getByRole("button", { name: "Удалить", exact: true }).click();
+  await remove.getByRole("button", { name: "Удалить карточку" }).click();
+  await expect(details).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Анна", exact: true })).toHaveCount(0);
+  expect(fixture.data.contacts.some((contact) => contact.first_name === "Анна")).toBe(false);
   await page.goto("/companies");
   await page.getByRole("button", { name: "Маяк", exact: true }).click();
   await details.getByRole("button", { name: "Редактировать" }).click();
@@ -201,6 +215,18 @@ test("редактирование воронки, отдела и участн�
   await settings.getByRole("textbox", { name: "Новая стадия" }).fill("Переговоры");
   await settings.getByRole("button", { name: "Добавить стадию" }).click();
   await expect(settings.getByText("Переговоры", { exact: true })).toBeVisible();
+  await settings.getByRole("textbox", { name: "Новая стадия" }).fill("Подготовка");
+  await settings.getByRole("button", { name: "Добавить стадию" }).click();
+  await settings.getByRole("button", { name: "Редактировать стадию Подготовка" }).click();
+  const editStage = page.getByRole("dialog", { name: /Редактирование стадии/ });
+  await editStage.getByLabel("Название стадии").fill("Оценка");
+  await editStage.getByRole("button", { name: "Сохранить" }).click();
+  await settings.getByRole("button", { name: "Поднять стадию Оценка" }).click();
+  await settings.getByRole("button", { name: "Сохранить порядок" }).click();
+  await expect(settings.getByRole("button", { name: "Сохранить порядок" })).toHaveCount(0);
+  await expect(settings.getByRole("button", { name: "Поднять стадию Оценка" })).toBeDisabled();
+  expect(fixture.data.pipelines[0].stages.map((stage) => stage.name))
+    .toEqual(["Новая", "Оценка", "Переговоры", "Успех", "Отказ"]);
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: /Оборудование для офиса/ }).click();
   const deal = page.getByRole("dialog");
@@ -222,7 +248,7 @@ test("редактирование воронки, отдела и участн�
   const dept = page.getByRole("dialog", { name: /Отдел · Продажи/ });
   await dept.getByRole("combobox", { name: "Руководитель" }).selectOption("staff");
   await dept.getByRole("button", { name: "Сохранить" }).click();
-  await expect(page.getByText("Руководитель · Демо Менеджер")).toBeVisible();
+  await expect(page.getByRole("article", { name: "Продажи" }).getByText("Демо Менеджер", { exact: true })).toBeVisible();
 
   await page.goto("/tasks/boards/board-1");
   await page.getByRole("button", { name: "Участники", exact: true }).click();
@@ -264,6 +290,39 @@ test("упоминание и отметка уведомления в двух 
   }
 });
 
+test("чат отменяет старый запрос и догружает переписку после подключения", async ({ page }) => {
+  const fixture = crmFixture();
+  fixture.data.deals.push({ ...fixture.data.deals[0], deal_id: "deal-2", title: "Поддержка офиса" });
+  const path = (id) => `/api/chats/deal/${id}/messages`;
+  const room = "deal:deal-2";
+  const message = (id, body) => ({ message_id: id, body, author_name: "Коллега", created_at: new Date().toISOString() });
+  fixture.data.messages[room] = [message("m-2", "Переписка второй сделки")];
+  let releaseFirst;
+  const firstResponse = new Promise((resolve) => { releaseFirst = resolve; });
+  fixture.data.overrides.push(async (method, url) => {
+    if (method !== "GET" || url.pathname !== path("deal-1")) return null;
+    await firstResponse;
+    return { status: 200, json: { items: [message("m-1", "Переписка первой сделки")] } };
+  });
+  await fixture.setup(page);
+  await page.goto("/deals/deal-1");
+  const matchesPath = (id) => (request) => new URL(request.url()).pathname === path(id);
+  try {
+    await Promise.all([page.waitForRequest(matchesPath("deal-1")), page.getByRole("button", { name: "Чат", exact: true }).click()]);
+    await Promise.all([page.waitForEvent("requestfailed", matchesPath("deal-1")), page.keyboard.press("Escape")]);
+    await page.getByRole("button", { name: "Поддержка офиса" }).click();
+    await page.getByRole("button", { name: "Чат", exact: true }).click();
+    await expect(page.getByText("Переписка второй сделки", { exact: true })).toBeVisible();
+  } finally {
+    releaseFirst();
+  }
+  await expect(page.getByText("Переписка первой сделки", { exact: true })).toHaveCount(0);
+  await fixture.disconnectRoom(room);
+  fixture.data.messages[room].push(message("m-3", "Сообщение за время разрыва"));
+  await expect(page.getByText("Сообщение за время разрыва", { exact: true })).toHaveCount(1);
+  await expect(page.getByText("Переписка второй сделки", { exact: true })).toHaveCount(1);
+});
+
 test("101 сделка, быстрый поиск, узкий экран и светлая тема", async ({ page }) => {
   const fixture = crmFixture();
   const base = fixture.data.deals[0];
@@ -303,8 +362,10 @@ test("101 сделка, быстрый поиск, узкий экран и св
 
 test("ошибка сохранения оставляет черновик, а повторный щелчок не дублирует запрос", async ({ page }) => {
   const fixture = crmFixture();
+  let failed = false;
   fixture.data.overrides.push(async (method, url) => {
-    if (method !== "PATCH" || url.pathname !== "/api/deals/deal-1") return null;
+    if (failed || method !== "PATCH" || url.pathname !== "/api/deals/deal-1") return null;
+    failed = true;
     await new Promise((done) => setTimeout(done, 350));
     return { status: 400, json: { detail: "Сохранение отклонено" } };
   });
@@ -320,6 +381,71 @@ test("ошибка сохранения оставляет черновик, а 
   await expect(sum).toHaveValue("2323");
   await expect(save).toBeEnabled();
   expect(fixture.data.requests.filter((request) => request.method === "PATCH" && request.path === "/api/deals/deal-1")).toHaveLength(1);
-  await dialog.getByRole("button", { name: "Отмена" }).click();
-  await expect(dialog.getByText(/1\s000 ₽/)).toBeVisible();
+  await save.click();
+  await expect(dialog.getByText(/2\s323 ₽/)).toBeVisible();
+  expect(fixture.data.requests.filter((request) => request.method === "PATCH" && request.path === "/api/deals/deal-1")).toHaveLength(2);
+});
+
+test("компания и мессенджер вверху, воронки раскрываются внутри меню", async ({ page }) => {
+  const fixture = crmFixture();
+  const [sales, support] = fixture.data.departments;
+  support.parent_id = sales.department_id;
+  sales.head_user_id = "staff";
+  fixture.data.users[1].departments = [sales];
+  await fixture.setup(page);
+  await page.goto("/company");
+  const nav = page.getByRole("navigation", { name: "Главное меню" });
+  await expect(nav.locator(":scope > button, :scope > .nav-group > button")).toHaveText([
+    "Компания", "Мессенджер", "Задачи", "Воронки сделок", "Все сделки", "Клиенты", "Организации",
+  ]);
+  await expect(nav.locator(":scope > hr")).toHaveCount(1);
+  const messenger = nav.getByRole("button", { name: "Мессенджер", exact: true });
+  await messenger.click();
+  await expect(messenger).toHaveAttribute("aria-expanded", "true");
+  await expect(nav.getByRole("button", { name: "Личные диалоги" })).toBeVisible();
+  await messenger.click();
+  await expect(nav.getByRole("button", { name: "Личные диалоги" })).toBeHidden();
+
+  const funnels = nav.getByRole("button", { name: "Воронки сделок", exact: true });
+  await expect(nav.getByRole("button", { name: "Основная воронка" })).toBeHidden();
+  await funnels.click();
+  await expect(funnels).toHaveAttribute("aria-expanded", "true");
+  await expect(nav.getByRole("button", { name: "Основная воронка" })).toBeVisible();
+
+  const salesNode = page.locator(".org-branch").filter({ has: page.getByRole("article", { name: "Продажи" }) });
+  await expect(salesNode.getByRole("article", { name: "Поддержка" })).toBeVisible();
+  const card = page.getByRole("article", { name: "Продажи" });
+  await expect(card.getByText("Демо Менеджер", { exact: true })).toBeVisible();
+  await card.getByRole("button", { name: "Сотрудники · Продажи" }).click();
+  await expect(page.getByRole("combobox", { name: "Фильтр по отделу" })).toHaveValue("sales");
+  await expect(page.getByRole("row").filter({ hasText: "staff@demo.example" })).toHaveCount(1);
+  await expect(page.getByRole("row").filter({ hasText: "admin@demo.example" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Написать", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "Новый диалог" }).getByRole("combobox", { name: "Собеседник" })).toHaveValue("staff");
+});
+
+test("чаты сделок и задач открываются в разделах мессенджера", async ({ page }) => {
+  const fixture = crmFixture();
+  fixture.data.messages["deal:deal-1"] = [{ message_id: "m-deal", body: "Согласуем поставку", author_name: "Ирина", created_at: new Date().toISOString() }];
+  fixture.data.messages["task:task-1"] = [{ message_id: "m-task", body: "Смета готова", author_name: "Ирина", created_at: new Date().toISOString() }];
+  await fixture.setup(page);
+  await page.setViewportSize({ width: 390, height: 820 });
+  await page.goto("/messenger/deals");
+  const rail = page.getByRole("navigation", { name: "Разделы мессенджера" });
+  const list = page.getByRole("list", { name: "Диалоги" });
+  await page.getByRole("searchbox", { name: "Поиск сделок для чата" }).fill("Оборудование");
+  await list.getByRole("button", { name: /Оборудование для офиса/ }).click();
+  await expect(page.getByText("Согласуем поставку", { exact: true })).toBeVisible();
+  await expect(list).toBeHidden();
+  await page.getByRole("button", { name: "К списку чатов" }).click();
+  await expect(list).toBeVisible();
+  await rail.getByRole("button", { name: "Чаты задач" }).click();
+  await page.getByRole("searchbox", { name: "Поиск задач для чата" }).fill("Собрать смету");
+  await list.getByRole("button", { name: /Собрать смету/ }).click();
+  await expect(page.getByText("Смета готова", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Открыть задачу", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "Собрать смету" }).getByRole("button", { name: "Карточка" })).toHaveAttribute("aria-pressed", "true");
+  await page.keyboard.press("Escape");
+  await expect(page.getByText("Смета готова", { exact: true })).toBeVisible();
+  expect(await page.locator("html").evaluate((root) => root.scrollWidth)).toBe(390);
 });

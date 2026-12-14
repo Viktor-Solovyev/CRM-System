@@ -439,12 +439,6 @@ body.light-theme .modal-overlay { background: rgba(40, 35, 25, 0.28); }
 .stage-inputs > label:first-child { flex: 1 1 175px; }
 .stage-color { width: 55px; padding: 4px; }
 .push-end { margin-inline-start: auto; }
-.company-page { display: flex; flex-direction: column; gap: 16px; }
-.company-page .page-head { margin-bottom: 0; }
-.section-heading { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
-.department-tree { display: grid; gap: 8px; }
-.department-tree .department-tree { margin: 8px 0 0 14px; }
-.department-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; padding: 10px 14px; }
 .mention-options { display: flex; flex-wrap: wrap; gap: 6px; }
 .text-danger { color: var(--danger); }
 .app-table { overflow-x: auto; }

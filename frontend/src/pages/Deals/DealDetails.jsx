@@ -14,7 +14,7 @@ import TaskDetails from "../Tasks/TaskDetails";
 import TaskForm from "../Tasks/TaskForm";
 import { TASK_STATUS_LABELS } from "../Tasks/taskStatus";
 import DealForm from "./DealForm";
-import { moveDeal } from "./dealApi";
+import { canEditDeal, moveDeal } from "./dealApi";
 
 const OPTIONAL_FIELDS = [
   { key: "subject", label: "Предмет сделки" },
@@ -47,7 +47,7 @@ function RelatedTasks({ deal, users, currentUser }) {
       )}
       {creating && (
         <div className="panel panel-pad">
-          <TaskForm linkedDeal={deal} onCancel={() => setCreating(false)} onCreated={(item) => {
+          <TaskForm linkedDeal={deal} currentUser={currentUser} onCancel={() => setCreating(false)} onCreated={(item) => {
             setCreated((previous) => [...previous, item]);
             request.reload();
             setCreating(false);
@@ -86,15 +86,16 @@ export default function DealDetails({ dealId, currentUser, pipelines, onClose, o
   const request = useApiResource(`/api/deals/${dealId}`);
   const deal = request.data;
   const users = useApiResource("/api/users").data?.items || [];
-  const company = useApiResource(deal?.company_id ? `/api/companies/${deal.company_id}` : null);
+  const canSeeContacts = can(currentUser, "contacts.view");
+  const company = useApiResource(canSeeContacts && deal?.company_id ? `/api/companies/${deal.company_id}` : null);
   const primary = deal?.contacts?.find((contact) => contact.is_primary);
-  const contact = useApiResource(primary ? `/api/contacts/${primary.contact_id}` : null);
+  const contact = useApiResource(canSeeContacts && primary ? `/api/contacts/${primary.contact_id}` : null);
   const activity = useApiResource(tab === "history" ? `/api/activities?entity_type=deal&entity_id=${dealId}` : null);
   const fields = useApiResource("/api/deals/preferences/fields");
   const stageChange = useSubmit();
   const fieldChange = useSubmit();
   const enabledFields = fields.data?.visible_fields || OPTIONAL_FIELDS.map(({ key }) => key);
-  const isEditable = can(currentUser, "deals.edit");
+  const isEditable = canEditDeal(currentUser, deal);
   const canSeeTasks = can(currentUser, "tasks.view");
   const stages = pipelines.find((pipeline) => pipeline.pipeline_id === deal?.pipeline_id)?.stages || [];
   const contractHref = httpLink(deal?.contract_url);

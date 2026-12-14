@@ -402,6 +402,7 @@ async def list_tasks(
     board_id: Optional[str] = None,
     deal_id: Optional[str] = None,
     status: Optional[str] = None,
+    q: str = Query(default="", max_length=150),
     limit: int = Query(default=100, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     authorization: Optional[str] = Header(None),
@@ -444,6 +445,10 @@ async def list_tasks(
             raise HTTPException(status_code=422, detail="Недопустимый статус задачи")
         clauses.append("status = :status")
         params["status"] = status
+
+    if q.strip():
+        clauses.append("title ILIKE :q")
+        params["q"] = f"%{q.strip()}%"
 
     rows = await database.fetch_all(
         f"""SELECT * FROM tasks_schema.tasks
