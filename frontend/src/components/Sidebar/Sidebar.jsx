@@ -64,7 +64,8 @@ export default function Sidebar({
   onSelectMessenger,
   currentUser,
 }) {
-  const canSeeDeals = can(currentUser, "deals.view");
+  const canSeePipelines = can(currentUser, "pipelines.view");
+  const canSeeDeals = canSeePipelines || can(currentUser, "deals.work_own") || can(currentUser, "deals.view_department") || can(currentUser, "deals.view_subdepartments") || can(currentUser, "deals.view_all");
   const canSeeContacts = can(currentUser, "contacts.view");
   const groups = messengerSections(currentUser);
 
@@ -98,29 +99,31 @@ export default function Sidebar({
         </NavGroup>
         <hr className="divider nav-divider" />
 
-        {can(currentUser, "tasks.view") && (
-          <NavGroup active={currentRoute.startsWith("tasks-")} label="Задачи" icon="tasks"
-            collapsed={collapsed} startExpanded onOpen={() => onNavigate("tasks-my")}>
-            <NavItem sub active={currentRoute === "tasks-my"} label="Мои задачи" onClick={() => onNavigate("tasks-my")} />
+        <NavGroup active={currentRoute.startsWith("tasks-")} label="Задачи" icon="tasks"
+          collapsed={collapsed} startExpanded onOpen={() => onNavigate("tasks-my")}>
+          <NavItem sub active={currentRoute === "tasks-my"} label="Мои задачи" onClick={() => onNavigate("tasks-my")} />
+          {can(currentUser, "boards.view") && (
             <NavItem sub active={currentRoute === "tasks-boards"} label="Общие задачи" onClick={() => onNavigate("tasks-boards")} />
-            {can(currentUser, "tasks.create") && (
-              <NavItem sub active={currentRoute === "tasks-new"} label="Создать задачу" onClick={() => onNavigate("tasks-new")} />
-            )}
-          </NavGroup>
-        )}
+          )}
+          {can(currentUser, "tasks.work_own") && (
+            <NavItem sub active={currentRoute === "tasks-new"} label="Создать задачу" onClick={() => onNavigate("tasks-new")} />
+          )}
+        </NavGroup>
 
         {canSeeDeals && (
           <>
-            <NavGroup active={currentRoute === "deals"} label="Воронки сделок" icon="deals"
-              collapsed={collapsed} onOpen={() => onNavigate("deals")}>
-              {pipelines.map((pipeline) => (
-                <NavItem key={pipeline.pipeline_id} sub
-                  active={currentRoute === "deals" && selectedPipelineId === pipeline.pipeline_id}
-                  label={pipeline.name} icon={<span className="pipeline-dot">{pipeline.name.charAt(0).toUpperCase()}</span>}
-                  onClick={() => onSelectPipeline(pipeline.pipeline_id)} />
-              ))}
-              {!pipelines.length && <NavItem sub label="Открыть воронки" onClick={() => onNavigate("deals")} />}
-            </NavGroup>
+            {canSeePipelines && (
+              <NavGroup active={currentRoute === "deals"} label="Воронки сделок" icon="deals"
+                collapsed={collapsed} onOpen={() => onNavigate("deals")}>
+                {pipelines.map((pipeline) => (
+                  <NavItem key={pipeline.pipeline_id} sub
+                    active={currentRoute === "deals" && selectedPipelineId === pipeline.pipeline_id}
+                    label={pipeline.name} icon={<span className="pipeline-dot">{pipeline.name.charAt(0).toUpperCase()}</span>}
+                    onClick={() => onSelectPipeline(pipeline.pipeline_id)} />
+                ))}
+                {!pipelines.length && <NavItem sub label="Открыть воронки" onClick={() => onNavigate("deals")} />}
+              </NavGroup>
+            )}
             <NavItem active={currentRoute === "all-deals"} label="Все сделки" icon={<Icon name="list" />}
               onClick={() => onNavigate("all-deals")} collapsed={collapsed} />
           </>

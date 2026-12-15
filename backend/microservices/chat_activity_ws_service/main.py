@@ -270,13 +270,19 @@ async def _filter_accessible_mention_users(
             users_by_id = {u["user_id"]: u for u in (users_resp.json().get("items") or [])}
 
             allowed_ids: List[str] = []
-            required_perm = "deals.view" if entity_type == "deal" else "tasks.view"
             for uid in clean_ids:
                 u = users_by_id.get(uid)
                 if not u or not u.get("is_active", False):
                     continue
                 perms = u.get("permissions") or {}
-                if not (perms.get("*") or perms.get(required_perm)):
+                if entity_type == "deal" and not (
+                    perms.get("*")
+                    or perms.get("pipelines.view")
+                    or perms.get("deals.view_all")
+                    or perms.get("deals.view_department")
+                    or perms.get("deals.view_subdepartments")
+                    or perms.get("deals.work_own")
+                ):
                     continue
                 if entity_type == "task" and TASKS_SERVICE_URL:
                     acc = await client.get(

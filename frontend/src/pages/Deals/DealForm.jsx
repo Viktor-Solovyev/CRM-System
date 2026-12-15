@@ -41,7 +41,7 @@ export default function DealForm({ deal, currentUser, pipelineId, stageId, onSav
     title: readTitle === deal?.title ? "" : readTitle,
   });
   const foundCompany = companies.some((company) => company.company_id === draft.company_id);
-  const canAssignOwner = !deal || can(currentUser, "deals.edit_all");
+  const canAssignOwner = !deal || can(currentUser, "deals.work_all") || can(currentUser, "deals.work_department") || can(currentUser, "deals.work_subdepartments");
 
   function save(event) {
     event.preventDefault();

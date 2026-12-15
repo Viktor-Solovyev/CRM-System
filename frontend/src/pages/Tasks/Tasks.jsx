@@ -22,15 +22,24 @@ export default function Tasks({
   const [boardEditor, setBoardEditor] = useState(null);
   const [activeTask, setActiveTask] = useState(null);
 
-  const boardsRequest = useApiResource(mode === "boards" ? "/api/boards" : null);
+  const boardsRequest = useApiResource(mode === "boards" && can(currentUser, "boards.view") ? "/api/boards" : null);
   const boards = boardsRequest.data?.items || [];
   const selectedBoard = boards.find((board) => board.board_id === boardId);
   const tasksRequest = usePagedCollection(mode === "my" ? `/api/tasks?scope=${scope}`
     : mode === "boards" && selectedBoard ? `/api/tasks?board_id=${encodeURIComponent(boardId)}` : null);
   const usersRequest = useApiResource(activeTask ? "/api/users" : null);
   const tasks = tasksRequest.items;
-  const canCreate = can(currentUser, "tasks.create");
+  const canCreate = can(currentUser, "tasks.work_own");
+  const canCreateBoard = can(currentUser, "boards.work");
   const change = useSubmit();
+  const scopes = [
+    ["my", "Мои"],
+    ["role", "Задачи роли"],
+    ["created", "Порученные"],
+    ...(can(currentUser, "tasks.view_department") ? [["department", "Отдел"]] : []),
+    ...(can(currentUser, "tasks.view_subdepartments") ? [["subdepartments", "Дочерние отделы"]] : []),
+    ...(can(currentUser, "tasks.view_all") ? [["all", "Все задачи"]] : []),
+  ];
 
   useWebSocket(Boolean(selectedBoard && tasks.length), tasks.map((task) => `task:${task.task_id}`).sort(), (event) => {
     if (event.type === "task_event") tasksRequest.reload();
@@ -88,7 +97,7 @@ export default function Tasks({
           <div className="form-actions">
             {canManageTaskBoard(currentUser, selectedBoard) && <button className="btn btn-sm" onClick={() => setBoardEditor({ board: selectedBoard })}>Участники</button>}
             {boardId && <button className="btn btn-sm" onClick={() => onBoardChange("")}>Все доски</button>}
-            {!selectedBoard && canCreate && <button className="btn btn-primary btn-sm" onClick={() => setBoardEditor({})}>+ Новая доска</button>}
+            {!selectedBoard && canCreateBoard && <button className="btn btn-primary btn-sm" onClick={() => setBoardEditor({})}>+ Новая доска</button>}
           </div>
         </div>
         <RequestState request={boardsRequest} empty={!boards.length ? "Досок пока нет" : ""} />
@@ -100,7 +109,7 @@ export default function Tasks({
             columns={columns}
             itemsByColumn={byColumn}
             getItemId={(task) => task.task_id}
-            onMove={!change.pending && can(currentUser, "tasks.view") ? moveTask : undefined}
+            onMove={!change.pending ? moveTask : undefined}
             renderCard={(task) => (
               <button type="button" className="kanban-card" onClick={() => setActiveTask(task)}>
                 <span className="kanban-card-title">{task.title}</span>
@@ -128,7 +137,7 @@ export default function Tasks({
             <p className="page-sub">Личные задачи и доступные задачи для ваших ролей</p>
           </div>
           <div className="tabs-row">
-            {[["my", "Мои"], ["role", "Задачи роли"], ["created", "Порученные"]].map(([id, label]) => (
+            {scopes.map(([id, label]) => (
               <button key={id} className={`tab-pill ${scope === id ? "active" : ""}`} aria-pressed={scope === id} onClick={() => setScope(id)}>{label}</button>
             ))}
             {canCreate && <button className="btn btn-primary btn-sm" onClick={() => onNavigate("tasks-new")}>+ Задача</button>}

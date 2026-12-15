@@ -98,6 +98,7 @@ export default function PipelineSettings({ pipeline, onClose, onChanged }) {
   const [stage, setStage] = useState(EMPTY_STAGE);
   const [editingStage, setEditingStage] = useState(null);
   const [deleteStage, setDeleteStage] = useState(null);
+  const [confirmDeletePipeline, setConfirmDeletePipeline] = useState(false);
   const [draftStages, setDraftStages] = useState(null);
   const { pending, error, submit } = useSubmit();
   const url = `/api/pipelines/${pipeline.pipeline_id}/stages`;
@@ -160,6 +161,14 @@ export default function PipelineSettings({ pipeline, onClose, onChanged }) {
             <button className="btn btn-primary" disabled={pending || Boolean(draftStages) || !stage.name.trim()}>Добавить стадию</button>
           </div>
         </form>
+        {!pipeline.is_default && (
+          <div className="form-actions">
+            <button type="button" className="btn btn-danger btn-sm" disabled={pending}
+              onClick={() => setConfirmDeletePipeline(true)}>
+              Удалить воронку
+            </button>
+          </div>
+        )}
         {error && <p className="notice notice-error" role="alert">{error}</p>}
       </div>
       {editingStage && <EditStage stage={editingStage} url={`${url}/${editingStage.stage_id}`}
@@ -177,6 +186,17 @@ export default function PipelineSettings({ pipeline, onClose, onChanged }) {
             toast("Стадия удалена");
           }}>
           <p>Удалить стадию «{deleteStage.name}»?</p>
+        </ConfirmAction>
+      )}
+      {confirmDeletePipeline && (
+        <ConfirmAction title="Удаление воронки" buttonLabel="Удалить воронку" onClose={() => setConfirmDeletePipeline(false)}
+          onConfirm={async () => {
+            await api(`/api/pipelines/${pipeline.pipeline_id}`, { method: "DELETE" });
+            await onChanged();
+            onClose();
+            toast("Воронка удалена");
+          }}>
+          <p>Удалить воронку «{pipeline.name}»? В воронке не должно оставаться активных сделок.</p>
         </ConfirmAction>
       )}
     </Modal>

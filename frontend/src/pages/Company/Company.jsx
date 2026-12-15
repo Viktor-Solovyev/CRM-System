@@ -2,11 +2,15 @@ import { useState } from "react";
 import { api } from "../../api/client";
 import Avatar from "../../components/Avatar/Avatar";
 import ConfirmAction from "../../components/Modal/ConfirmAction";
+import Modal from "../../components/Modal/Modal";
 import RequestState from "../../components/RequestState/RequestState";
 import { useApiResource } from "../../hooks/useApiResource";
 import CompanyStructure from "./CompanyStructure";
+import DepartmentWizard from "./DepartmentWizard";
 import InviteEmployee from "./InviteEmployee";
-import { DepartmentEditor, RoleEditor } from "./OrgEditor";
+import { CompanyDirectorEditor, DepartmentEditor } from "./OrgEditor";
+import { getDepartmentGroups } from "./orgHierarchy";
+import PermissionsMatrix from "./PermissionsMatrix";
 import UserAssignments from "./UserAssignments";
 import "./Company.css";
 
@@ -22,67 +26,75 @@ function handoverMessage(result, names) {
 }
 
 export default function Company({
-  tab, departmentId, onTabChange, onWrite, canManage, canInvite, currentUserId, onCurrentUserChanged,
+  tab, departmentId, onTabChange, canManage, canInvite, currentUserId, onCurrentUserChanged,
 }) {
   const usersRequest = useApiResource("/api/users");
   const departmentsRequest = useApiResource("/api/org/departments");
   const rolesRequest = useApiResource("/api/org/roles");
+  const companyRequest = useApiResource("/api/org/company");
   const users = usersRequest.data?.items || [];
   const departments = departmentsRequest.data?.items || [];
   const roles = rolesRequest.data?.items || [];
+  const directorUserId = companyRequest.data?.director_user_id || null;
   const catalogReady = Boolean(departmentsRequest.data && rolesRequest.data);
   const [search, setSearch] = useState("");
   const [inviting, setInviting] = useState(false);
   const [assignmentUser, setAssignmentUser] = useState(null);
+  const [companyEditor, setCompanyEditor] = useState(false);
   const [departmentEditor, setDepartmentEditor] = useState(null);
-  const [roleEditor, setRoleEditor] = useState(null);
+  const [departmentWizard, setDepartmentWizard] = useState(null);
+  const [membersDepartmentId, setMembersDepartmentId] = useState(null);
   const [deactivateUser, setDeactivateUser] = useState(null);
   const [deactivation, setDeactivation] = useState(null);
   const usersById = Object.fromEntries(users.map((user) => [user.user_id, user.full_name]));
   const term = search.trim().toLocaleLowerCase("ru");
+  const departmentFilterIds = departmentId
+    ? new Set(getDepartmentGroups(departmentId, departments, users, directorUserId).allMembers.map((user) => user.user_id))
+    : null;
   const visibleUsers = users.filter((user) => (
-    (!departmentId || user.departments?.some((department) => department.department_id === departmentId))
+    (!departmentFilterIds || departmentFilterIds.has(user.user_id))
     && `${user.full_name} ${user.email}`.toLocaleLowerCase("ru").includes(term)
   ));
+  const activeUsers = users.filter((user) => user.is_active !== false);
+  const modalGroup = membersDepartmentId === null
+    ? null
+    : getDepartmentGroups(membersDepartmentId, departments, activeUsers, directorUserId);
 
   return (
     <div className="page company-page">
       <div className="page-head">
         <h1 className="page-title">Компания</h1>
         <div className="form-actions">
-          {canManage && tab === "roles" && <button className="btn btn-sm" onClick={() => setRoleEditor({})}>+ Авторская роль</button>}
-          {canManage && tab === "structure" && <button className="btn btn-sm" onClick={() => setDepartmentEditor({})}>+ Отдел</button>}
           {canInvite && <button className="btn btn-primary btn-sm" onClick={() => setInviting(true)}>Пригласить сотрудника</button>}
         </div>
       </div>
       <nav className="company-tabs" aria-label="Разделы компании">
         {TABS.map(([id, label]) => (
           <button type="button" className={`tab-pill ${tab === id ? "active" : ""}`} key={id}
-            aria-current={tab === id ? "page" : undefined} onClick={() => onTabChange(id)}>{label}</button>
+            aria-current={tab === id ? "page" : undefined} onClick={() => { setMembersDepartmentId(null); onTabChange(id); }}>{label}</button>
         ))}
       </nav>
 
       {tab === "structure" && <CompanyStructure usersRequest={usersRequest} departmentsRequest={departmentsRequest}
-        onView={(id) => { setSearch(""); onTabChange("employees", id); }}
-        onEdit={canManage ? (department) => setDepartmentEditor({ department }) : null} />}
+        directorUserId={directorUserId}
+        onView={(id) => setMembersDepartmentId(id)}
+        onEdit={canManage ? (department) => setDepartmentEditor({ department }) : null}
+        onEditCompany={canManage ? () => setCompanyEditor(true) : null}
+        onAdd={canManage ? (parentId) => setDepartmentWizard({ parentId }) : null} />}
 
-      {tab === "roles" && <section className="panel panel-pad form-stack" aria-label="Список ролей">
-        <RequestState request={rolesRequest} empty={!roles.length ? "Ролей пока нет" : ""} />
-        <ul className="company-roles">
-          {roles.map((role) => (
-            <li className="company-role-row" key={role.role_id}>
-              <div>
-                <strong>{role.name}</strong>
-                {role.description && <p className="muted">{role.description}</p>}
-              </div>
-              {role.is_system
-                ? <span className="badge badge-accent">Системная</span>
-                : canManage && <button type="button" className="btn btn-sm" onClick={() => setRoleEditor({ role })}
-                  aria-label={`Редактировать роль ${role.name}`}>Редактировать</button>}
-            </li>
-          ))}
-        </ul>
-      </section>}
+      {tab === "roles" && (
+        <PermissionsMatrix
+          rolesRequest={rolesRequest}
+          users={users}
+          departments={departments}
+          canManage={canManage}
+          onRolesChanged={() => {
+            rolesRequest.reload();
+            usersRequest.reload();
+            api("/api/auth/me").then((data) => onCurrentUserChanged?.(data.user)).catch(() => {});
+          }}
+        />
+      )}
 
       {tab === "employees" && <>
         <div className="company-filters">
@@ -114,7 +126,6 @@ export default function Company({
                   <td>{user.departments?.map((department) => department.name).join(", ") || "—"}</td>
                   <td><span className={`badge ${user.is_active ? "badge-success" : "badge-danger"}`}>{user.is_active ? "Активен" : "Деактивирован"}</span></td>
                   <td>{user.is_active && <div className="form-actions company-person-actions">
-                    {user.user_id !== currentUserId && <button className="btn btn-sm" onClick={() => onWrite(user.user_id)}>Написать</button>}
                     {canManage && <button className="btn btn-sm" disabled={!catalogReady} onClick={() => setAssignmentUser(user)}>Назначения</button>}
                     {canManage && user.user_id !== currentUserId && (
                       <button className="btn btn-danger btn-sm" onClick={() => setDeactivateUser(user)}>Деактивировать</button>
@@ -130,12 +141,74 @@ export default function Company({
         </div>
       </>}
 
+      {tab === "structure" && modalGroup && (
+        <Modal
+          title={`Сотрудники · ${membersDepartmentId === "" ? "Компания" : (modalGroup.department?.name || "Отдел")}`}
+          width={640}
+          onClose={() => setMembersDepartmentId(null)}
+          footer={<button type="button" className="btn" onClick={() => setMembersDepartmentId(null)}>Закрыть</button>}
+        >
+          <div className="company-modal-sections">
+            {modalGroup.department?.description && (
+              <p className="muted">{modalGroup.department.description}</p>
+            )}
+            <section aria-label={modalGroup.leaderLabel}>
+              <h4 className="company-modal-section-title">{modalGroup.leaderLabel}</h4>
+              {modalGroup.leader ? (
+                <ul className="company-modal-list">
+                  <ModalEmployeeRow
+                    user={modalGroup.leader}
+                    badgeLabel={modalGroup.leaderLabel}
+                    showDepartments={!membersDepartmentId}
+                    canManage={canManage}
+                    catalogReady={catalogReady}
+                    onAssign={setAssignmentUser}
+                  />
+                </ul>
+              ) : (
+                <p className="muted">Не назначен</p>
+              )}
+            </section>
+            <hr className="company-modal-divider" />
+            <section aria-label="Сотрудники">
+              <h4 className="company-modal-section-title">Сотрудники</h4>
+              {modalGroup.employees.length ? (
+                <ul className="company-modal-list">
+                  {modalGroup.employees.map((user) => {
+                    const childDepts = modalGroup.childHeadDepartments.get(user.user_id);
+                    return (
+                      <ModalEmployeeRow
+                        key={user.user_id}
+                        user={user}
+                        subRoleNote={childDepts ? `Руководитель: ${childDepts.join(", ")}` : ""}
+                        showDepartments={!membersDepartmentId}
+                        canManage={canManage}
+                        catalogReady={catalogReady}
+                        onAssign={setAssignmentUser}
+                      />
+                    );
+                  })}
+                </ul>
+              ) : (
+                <p className="muted">{membersDepartmentId ? "В этом отделе пока нет сотрудников" : "Других сотрудников пока нет"}</p>
+              )}
+            </section>
+          </div>
+        </Modal>
+      )}
       {inviting && <InviteEmployee rolesRequest={rolesRequest} departmentsRequest={departmentsRequest} onClose={() => setInviting(false)} />}
       {assignmentUser && <UserAssignments user={assignmentUser} roles={roles} departments={departments}
         onClose={() => setAssignmentUser(null)} onSaved={(updated) => { usersRequest.reload(); onCurrentUserChanged?.(updated); }} />}
+      {companyEditor && <CompanyDirectorEditor directorUserId={directorUserId} users={users}
+        onClose={() => setCompanyEditor(false)} onSaved={() => {
+          companyRequest.reload();
+          usersRequest.reload();
+          api("/api/auth/me").then((data) => onCurrentUserChanged?.(data.user)).catch(() => {});
+        }} />}
       {departmentEditor && <DepartmentEditor {...departmentEditor} departments={departments} users={users}
-        onClose={() => setDepartmentEditor(null)} onSaved={() => { departmentsRequest.reload(); usersRequest.reload(); }} />}
-      {roleEditor && <RoleEditor {...roleEditor} onClose={() => setRoleEditor(null)} onSaved={() => { rolesRequest.reload(); usersRequest.reload(); }} />}
+        onClose={() => setDepartmentEditor(null)} onSaved={() => { departmentsRequest.reload(); usersRequest.reload(); companyRequest.reload(); }} />}
+      {departmentWizard && <DepartmentWizard initialParentId={departmentWizard.parentId} departments={departments} users={users}
+        onClose={() => setDepartmentWizard(null)} onSaved={() => { departmentsRequest.reload(); usersRequest.reload(); }} />}
       {deactivateUser && <ConfirmAction title="Деактивация сотрудника" buttonLabel="Деактивировать"
         onClose={() => setDeactivateUser(null)} onConfirm={async () => {
           const result = await api(`/api/users/${deactivateUser.user_id}/deactivate`, { method: "POST" });
@@ -145,5 +218,33 @@ export default function Company({
         <p>У сотрудника {deactivateUser.full_name} будет закрыт доступ к CRM. Система попробует найти преемника для открытых сделок и задач.</p>
       </ConfirmAction>}
     </div>
+  );
+}
+
+function ModalEmployeeRow({ user, badgeLabel = "", subRoleNote = "", showDepartments = false, canManage, catalogReady, onAssign }) {
+  const roleNames = user.roles?.map((role) => role.name).join(", ");
+  const deptNames = showDepartments ? user.departments?.map((department) => department.name).join(", ") : "";
+  const meta = [subRoleNote, roleNames, deptNames].filter(Boolean).join(" · ");
+  return (
+    <li className="company-modal-person">
+      <div className="company-person">
+        <Avatar name={user.full_name} src={user.avatar} size={36} />
+        <div className="company-modal-person-info">
+          <div className="company-modal-person-head">
+            <strong>{user.full_name}</strong>
+            {badgeLabel && <span className="badge badge-accent">{badgeLabel}</span>}
+          </div>
+          <div className="muted">{user.email}</div>
+          {meta && <div className="company-modal-meta muted">{meta}</div>}
+        </div>
+      </div>
+      {canManage && (
+        <div className="form-actions">
+          <button type="button" className="btn btn-sm" disabled={!catalogReady} onClick={() => onAssign(user)}>
+            Назначения
+          </button>
+        </div>
+      )}
+    </li>
   );
 }

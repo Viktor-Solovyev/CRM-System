@@ -1,3 +1,5 @@
+import { expandPermissions } from "../utils/permissions.js";
+
 const TOKEN_KEY = "crm_auth_token";
 
 export const getToken = () => localStorage.getItem(TOKEN_KEY);
@@ -42,5 +44,7 @@ export async function api(path, { method = "GET", body, headers, signal } = {}) 
 }
 
 export function can(user, permission) {
-  return Boolean(user?.permissions?.["*"] || user?.permissions?.[permission]);
+  if (!user?.permissions) return false;
+  if (user.permissions["*"] || user.permissions[permission]) return true;
+  return Boolean(expandPermissions(user.permissions)[permission]);
 }

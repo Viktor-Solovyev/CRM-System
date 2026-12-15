@@ -1,10 +1,15 @@
+import os
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Dict, Iterable, List, Optional
+from typing import Any, Callable, Dict, Iterable, List, Optional, Set
 
 import bcrypt
+import httpx
 from fastapi import Header, HTTPException
 from jose import JWTError, jwt
+
+
+from microservices.shared.domain_logic import expand_permissions, merge_permissions  # noqa: F401
 
 
 @dataclass
@@ -16,6 +21,17 @@ class CurrentUser:
     permissions: Dict[str, bool] = field(default_factory=dict)
     role_ids: List[str] = field(default_factory=list)
     department_ids: List[str] = field(default_factory=list)
+    own_department_ids: Set[str] = field(default_factory=set)
+    subdepartment_ids: Set[str] = field(default_factory=set)
+    own_department_user_ids: Set[str] = field(default_factory=set)
+    subdepartment_user_ids: Set[str] = field(default_factory=set)
+
+    def __post_init__(self) -> None:
+        self.permissions = expand_permissions(self.permissions)
+        if not self.own_department_ids and self.department_ids:
+            self.own_department_ids = set(self.department_ids)
+        if not self.own_department_user_ids and self.user_id:
+            self.own_department_user_ids = {self.user_id}
 
     def can(self, permission: str) -> bool:
         if self.permissions.get("*"):
@@ -90,8 +106,12 @@ def make_auth_dependency(
     secret_key: str,
     algorithm: str = "HS256",
     verify_user_hook: Optional[Callable[[Dict[str, Any]], Any]] = None,
+    auth_service_url: Optional[str] = None,
 ):
     """Создаёт FastAPI-зависимость проверки JWT-токена для микросервисов."""
+    resolved_auth_url = (
+        auth_service_url if auth_service_url is not None else os.getenv("AUTH_SERVICE_URL", "")
+    ).strip().rstrip("/")
 
     async def get_current_user(authorization: Optional[str] = Header(None)) -> CurrentUser:
         token = extract_bearer_token(authorization)
@@ -107,6 +127,35 @@ def make_auth_dependency(
             if verified is None:
                 raise HTTPException(status_code=401, detail="Сессия недействительна")
             return verified
+
+        if resolved_auth_url:
+            try:
+                async with httpx.AsyncClient(timeout=3.0) as client:
+                    resp = await client.get(
+                        f"{resolved_auth_url}/api/org/scope",
+                        headers={"Authorization": f"Bearer {token}"},
+                    )
+            except httpx.HTTPError:
+                raise HTTPException(status_code=503, detail="Сервис авторизации временно недоступен")
+            if resp.status_code == 401:
+                raise HTTPException(status_code=401, detail="Сессия недействительна")
+            if resp.status_code >= 400:
+                raise HTTPException(status_code=502, detail="Ошибка проверки прав пользователя")
+            scope_data = resp.json()
+            live = scope_data.get("user") or {}
+            return CurrentUser(
+                user_id=str(live.get("user_id") or payload["sub"]),
+                email=str(live.get("email") or payload.get("email", "")),
+                full_name=str(live.get("full_name") or payload.get("name", "")),
+                token_version=int(live.get("token_version", payload.get("tv", 1))),
+                permissions=dict(live.get("permissions") or payload.get("perms") or {}),
+                role_ids=list(live.get("role_ids") or payload.get("roles") or []),
+                department_ids=list(live.get("department_ids") or payload.get("depts") or []),
+                own_department_ids=set(scope_data.get("own_department_ids") or []),
+                subdepartment_ids=set(scope_data.get("subdepartment_ids") or []),
+                own_department_user_ids=set(scope_data.get("own_department_user_ids") or []),
+                subdepartment_user_ids=set(scope_data.get("subdepartment_user_ids") or []),
+            )
 
         return CurrentUser(
             user_id=str(payload["sub"]),
@@ -124,3 +173,8 @@ def make_auth_dependency(
 def require_permission(user: CurrentUser, permission: str) -> None:
     if not user.can(permission):
         raise HTTPException(status_code=403, detail=f"Недостаточно прав ({permission})")
+
+
+def require_any_permission(user: CurrentUser, *permissions: str) -> None:
+    if not any(user.can(permission) for permission in permissions):
+        raise HTTPException(status_code=403, detail=f"Недостаточно прав ({', '.join(permissions)})")

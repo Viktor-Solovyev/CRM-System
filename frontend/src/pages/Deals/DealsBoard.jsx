@@ -36,7 +36,8 @@ export default function DealsBoard({
   const activePipeline = pipelines.find((item) => item.pipeline_id === selectedPipelineId) || pipelines[0];
   const pipelineId = activePipeline?.pipeline_id;
   const canCreate = canCreateDeal(currentUser);
-  const canManage = can(currentUser, "pipelines.manage");
+  const canManage = can(currentUser, "pipelines.work");
+  const orgScope = useApiResource("/api/org/scope").data;
   const deals = usePagedCollection(pipelineId ? `/api/deals?pipeline_id=${encodeURIComponent(pipelineId)}` : null, revision);
   const users = useApiResource(pipelineId ? "/api/users" : null).data?.items || [];
   const companies = useApiResource(pipelineId && can(currentUser, "contacts.view") ? "/api/companies?limit=100" : null).data?.items || [];
@@ -92,7 +93,7 @@ export default function DealsBoard({
           itemsByColumn={byColumn}
           getItemId={(item) => item.deal_id}
           onMove={canCreate && !change.pending ? handleMove : undefined}
-          canMoveItem={(deal) => canEditDeal(currentUser, deal)}
+          canMoveItem={(deal) => canEditDeal(currentUser, deal, orgScope)}
           onCreateInColumn={canCreate ? (stageId) => setCreate({ pipelineId, stageId }) : undefined}
           createLabel="+ Добавить сделку"
           renderColumnMeta={(_column, items) => {

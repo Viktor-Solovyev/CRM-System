@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 
 from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
@@ -16,7 +16,12 @@ from microservices.shared.db import apply_schema_file, create_database
 from microservices.shared.domain_logic import compute_midpoint_sort_order, rebalance_sort_orders
 from microservices.shared.events import KafkaProducerClient, build_event_envelope
 from microservices.shared.health import create_health_router
-from microservices.shared.security import CurrentUser, make_auth_dependency, require_permission
+from microservices.shared.security import (
+    CurrentUser,
+    make_auth_dependency,
+    require_any_permission,
+    require_permission,
+)
 
 SCHEMA_PATH = Path(__file__).parent / "schema.sql"
 config = load_config()
@@ -189,17 +194,38 @@ class StageReorderRequest(BaseModel):
     stage_ids: List[str]
 
 
+def _allowed_deal_view_owners(user: CurrentUser) -> Optional[Set[str]]:
+    """None = видит все сделки компании, иначе множество допустимых owner_id."""
+    if user.can("*") or user.can("deals.view_all"):
+        return None
+    allowed: Set[str] = {user.user_id}
+    if user.can("deals.view_department"):
+        allowed |= user.own_department_user_ids
+    if user.can("deals.view_subdepartments"):
+        allowed |= user.subdepartment_user_ids
+    return allowed
+
+
+def _can_work_deal(user: CurrentUser, deal_owner_id: str) -> bool:
+    if user.can("*") or user.can("deals.work_all"):
+        return True
+    oid = str(deal_owner_id)
+    if user.can("deals.work_own") and oid == user.user_id:
+        return True
+    if user.can("deals.work_department") and oid in user.own_department_user_ids:
+        return True
+    if user.can("deals.work_subdepartments") and oid in user.subdepartment_user_ids:
+        return True
+    return False
+
+
 def _require_deal_create(user: CurrentUser) -> None:
-    if not (user.can("deals.edit") or user.can("deals.edit_all")):
-        raise HTTPException(status_code=403, detail="Недостаточно прав (deals.edit)")
+    require_permission(user, "deals.work_own")
 
 
 def _require_deal_modify(user: CurrentUser, deal_owner_id: str) -> None:
-    if user.can("deals.edit_all"):
-        return
-    require_permission(user, "deals.edit")
-    if str(deal_owner_id) != user.user_id:
-        raise HTTPException(status_code=403, detail="Редактировать чужую сделку можно только с правом deals.edit_all")
+    if not _can_work_deal(user, deal_owner_id):
+        raise HTTPException(status_code=403, detail="Недостаточно прав для работы с этой сделкой")
 
 
 class DealMoveRequest(BaseModel):
@@ -218,7 +244,7 @@ class FieldPreferencesRequest(BaseModel):
 
 @app.get("/api/pipelines")
 async def list_pipelines(current_user: CurrentUser = Depends(get_current_user)):
-    require_permission(current_user, "deals.view")
+    require_permission(current_user, "pipelines.view")
     pipes = await database.fetch_all("SELECT * FROM deals_schema.pipelines ORDER BY is_default DESC, created_at")
     stages = await database.fetch_all("SELECT * FROM deals_schema.pipeline_stages ORDER BY position")
     stages_by_pipe: Dict[str, List[Dict[str, Any]]] = {}
@@ -235,7 +261,7 @@ async def list_pipelines(current_user: CurrentUser = Depends(get_current_user)):
 
 @app.post("/api/pipelines", status_code=201)
 async def create_pipeline(body: PipelineCreate, current_user: CurrentUser = Depends(get_current_user)):
-    require_permission(current_user, "pipelines.manage")
+    require_permission(current_user, "pipelines.work")
     pid = str(uuid.uuid4())
     async with database.transaction():
         await database.execute(
@@ -258,7 +284,7 @@ async def create_pipeline(body: PipelineCreate, current_user: CurrentUser = Depe
 
 @app.post("/api/pipelines/{pipeline_id}/stages", status_code=201)
 async def add_stage(pipeline_id: str, body: StageInput, current_user: CurrentUser = Depends(get_current_user)):
-    require_permission(current_user, "pipelines.manage")
+    require_permission(current_user, "pipelines.work")
     won_stage = await database.fetch_one(
         "SELECT position FROM deals_schema.pipeline_stages WHERE pipeline_id = :pid AND stage_kind = 'won'",
         {"pid": pipeline_id},
@@ -282,7 +308,7 @@ async def add_stage(pipeline_id: str, body: StageInput, current_user: CurrentUse
 
 @app.patch("/api/pipelines/{pipeline_id}/stages/{stage_id}")
 async def update_stage(pipeline_id: str, stage_id: str, body: StageUpdate, current_user: CurrentUser = Depends(get_current_user)):
-    require_permission(current_user, "pipelines.manage")
+    require_permission(current_user, "pipelines.work")
     stage = await database.fetch_one(
         "SELECT * FROM deals_schema.pipeline_stages WHERE stage_id = :sid AND pipeline_id = :pid",
         {"sid": stage_id, "pid": pipeline_id},
@@ -308,7 +334,7 @@ async def update_stage(pipeline_id: str, stage_id: str, body: StageUpdate, curre
 
 @app.put("/api/pipelines/{pipeline_id}/stages/reorder")
 async def reorder_stages(pipeline_id: str, body: StageReorderRequest, current_user: CurrentUser = Depends(get_current_user)):
-    require_permission(current_user, "pipelines.manage")
+    require_permission(current_user, "pipelines.work")
     rows = await database.fetch_all(
         "SELECT stage_id, stage_kind FROM deals_schema.pipeline_stages WHERE pipeline_id = :pid",
         {"pid": pipeline_id},
@@ -342,7 +368,7 @@ async def reorder_stages(pipeline_id: str, body: StageReorderRequest, current_us
 
 @app.delete("/api/pipelines/{pipeline_id}/stages/{stage_id}")
 async def delete_stage(pipeline_id: str, stage_id: str, current_user: CurrentUser = Depends(get_current_user)):
-    require_permission(current_user, "pipelines.manage")
+    require_permission(current_user, "pipelines.work")
     stage = await database.fetch_one(
         "SELECT is_deletable FROM deals_schema.pipeline_stages WHERE stage_id = :sid AND pipeline_id = :pid",
         {"sid": stage_id, "pid": pipeline_id},
@@ -361,6 +387,30 @@ async def delete_stage(pipeline_id: str, stage_id: str, current_user: CurrentUse
     return {"status": "deleted"}
 
 
+@app.delete("/api/pipelines/{pipeline_id}")
+async def delete_pipeline(pipeline_id: str, current_user: CurrentUser = Depends(get_current_user)):
+    require_permission(current_user, "pipelines.work")
+    pipeline = await database.fetch_one(
+        "SELECT pipeline_id, is_default FROM deals_schema.pipelines WHERE pipeline_id = :pid",
+        {"pid": pipeline_id},
+    )
+    if not pipeline:
+        raise HTTPException(status_code=404, detail="Воронка не найдена")
+    if pipeline["is_default"]:
+        raise HTTPException(status_code=400, detail="Основную воронку нельзя удалить")
+    deals_count = await database.fetch_val(
+        "SELECT COUNT(*) FROM deals_schema.deals WHERE pipeline_id = :pid AND deleted_at IS NULL",
+        {"pid": pipeline_id},
+    )
+    if deals_count:
+        raise HTTPException(status_code=409, detail="Удалите или перенесите активные сделки перед удалением воронки")
+    async with database.transaction():
+        await database.execute("DELETE FROM deals_schema.deals WHERE pipeline_id = :pid", {"pid": pipeline_id})
+        await database.execute("DELETE FROM deals_schema.pipeline_stages WHERE pipeline_id = :pid", {"pid": pipeline_id})
+        await database.execute("DELETE FROM deals_schema.pipelines WHERE pipeline_id = :pid", {"pid": pipeline_id})
+    return {"status": "deleted"}
+
+
 @app.get("/api/deals")
 async def list_deals(
     pipeline_id: Optional[str] = None,
@@ -373,9 +423,16 @@ async def list_deals(
     offset: int = Query(default=0, ge=0),
     current_user: CurrentUser = Depends(get_current_user),
 ):
-    require_permission(current_user, "deals.view")
     clauses = ["d.deleted_at IS NULL"]
     params: Dict[str, Any] = {"limit": limit, "offset": offset}
+
+    allowed_owners = _allowed_deal_view_owners(current_user)
+    if allowed_owners is not None:
+        owner_list = sorted(allowed_owners)
+        owner_placeholders = ", ".join(f":vo{i}" for i in range(len(owner_list)))
+        for i, oid in enumerate(owner_list):
+            params[f"vo{i}"] = oid
+        clauses.append(f"d.owner_id IN ({owner_placeholders})")
 
     if pipeline_id:
         clauses.append("d.pipeline_id = :pid")
@@ -417,7 +474,14 @@ async def list_deals(
 
 @app.post("/api/deals/check-duplicates")
 async def check_deal_duplicates(body: DealDuplicateCheck, current_user: CurrentUser = Depends(get_current_user)):
-    require_permission(current_user, "deals.view")
+    require_any_permission(
+        current_user,
+        "deals.work_own",
+        "pipelines.view",
+        "deals.view_department",
+        "deals.view_subdepartments",
+        "deals.view_all",
+    )
     if not body.title.strip():
         return {"duplicates": []}
     rows = await database.fetch_all(
@@ -472,6 +536,8 @@ async def create_deal(body: DealCreate, current_user: CurrentUser = Depends(get_
     sort_order = int(max_order or 0) + 1000
     deal_id = str(uuid.uuid4())
     owner_id = body.owner_id or current_user.user_id
+    if owner_id != current_user.user_id and not _can_work_deal(current_user, owner_id):
+        raise HTTPException(status_code=403, detail="Недостаточно прав для создания сделки на этого сотрудника")
     closed_at = datetime.now(timezone.utc) if stage_kind in ("won", "lost") else None
 
     async with database.transaction():
@@ -569,7 +635,6 @@ async def save_field_preferences(body: FieldPreferencesRequest, current_user: Cu
 
 @app.get("/api/deals/{deal_id}")
 async def get_deal(deal_id: str, current_user: CurrentUser = Depends(get_current_user)):
-    require_permission(current_user, "deals.view")
     row = await database.fetch_one(
         """SELECT d.*, s.name AS stage_name, s.stage_kind, s.color AS stage_color, p.name AS pipeline_name
            FROM deals_schema.deals d
@@ -580,6 +645,9 @@ async def get_deal(deal_id: str, current_user: CurrentUser = Depends(get_current
     )
     if not row:
         raise HTTPException(status_code=404, detail="Сделка не найдена")
+    allowed_owners = _allowed_deal_view_owners(current_user)
+    if allowed_owners is not None and str(row["owner_id"]) not in allowed_owners:
+        raise HTTPException(status_code=403, detail="Нет доступа к этой сделке")
     contacts = await database.fetch_all(
         "SELECT contact_id, is_primary, role_in_deal FROM deals_schema.deal_contacts WHERE deal_id = :did",
         {"did": deal_id},
@@ -603,8 +671,8 @@ async def update_deal(deal_id: str, body: DealUpdate, current_user: CurrentUser 
         raise HTTPException(status_code=404, detail="Сделка не найдена")
     _require_deal_modify(current_user, str(existing["owner_id"]))
 
-    if body.owner_id is not None and body.owner_id != str(existing["owner_id"]) and not current_user.can("deals.edit_all"):
-        raise HTTPException(status_code=403, detail="Переназначать ответственного можно только с правом deals.edit_all")
+    if body.owner_id is not None and body.owner_id != str(existing["owner_id"]) and not _can_work_deal(current_user, body.owner_id):
+        raise HTTPException(status_code=403, detail="Недостаточно прав для переназначения ответственного на этого сотрудника")
 
     payload_data = body.model_dump(exclude_unset=True)
     primary_contact_id_set = "primary_contact_id" in payload_data

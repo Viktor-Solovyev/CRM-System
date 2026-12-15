@@ -15,14 +15,28 @@ export function columnStatus(column) {
 }
 
 export function canManageTaskBoard(user, board) {
-  return Boolean(board && can(user, "tasks.create") && (can(user, "tasks.boards.manage") || board.creator_id === user.user_id));
+  return Boolean(board && can(user, "boards.work"));
 }
 
 export function canClaimTask(user, task) {
-  return can(user, "tasks.view") && Boolean(
+  return Boolean(
     task.assignee_role_id && !task.taken_by_user_id && task.status !== "done"
     && (can(user, "*") || user.role_ids?.includes(task.assignee_role_id)),
   );
+}
+
+export function canWorkTask(user, task, scope = null) {
+  if (!task || !user) return false;
+  if (can(user, "tasks.work_all")) return true;
+  const involved = [task.creator_id, task.assignee_user_id, task.taken_by_user_id].filter(Boolean);
+  if (can(user, "tasks.work_own") && involved.includes(user.user_id)) return true;
+  if (can(user, "tasks.work_department") && scope?.own_department_user_ids?.some((id) => involved.includes(id))) {
+    return true;
+  }
+  if (can(user, "tasks.work_subdepartments") && scope?.subdepartment_user_ids?.some((id) => involved.includes(id))) {
+    return true;
+  }
+  return false;
 }
 
 export function columnForTask(task, columns) {

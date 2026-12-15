@@ -14,6 +14,7 @@ export function crmFixture() {
       { role_id: "lawyer", name: "Юрист", is_system: false, permissions: { "tasks.view": true } },
     ],
     departments: [{ department_id: "sales", name: "Продажи" }, { department_id: "support", name: "Поддержка" }],
+    company: { director_user_id: "admin" },
     pipelines: [{
       pipeline_id: "sales-pipe",
       name: "Основная воронка",
@@ -85,8 +86,73 @@ export function crmFixture() {
     if (path === "/api/auth/logout") return response({ status: "ok" });
     if (path === "/api/chats/messenger" && method === "GET") return response({ items: [] });
     if (path === "/api/users") return collection(data.users, q);
-    if (path === "/api/org/roles") return collection(data.roles, q);
-    if (path === "/api/org/departments") return collection(data.departments, q);
+    if (path === "/api/org/roles") {
+      if (method === "GET") return collection(data.roles, q);
+      const created = {
+        role_id: `role-${++number}`,
+        name: body.name,
+        description: body.description || "",
+        is_system: false,
+        permissions: body.permissions || {},
+        user_ids: [],
+        department_ids: [],
+      };
+      data.roles.push(created);
+      return response(created, 201);
+    }
+    const roleAssign = match(path, /^\/api\/org\/roles\/([^/]+)\/assignments$/);
+    if (roleAssign) {
+      const found = data.roles.find((item) => item.role_id === roleAssign[1]);
+      if (!found) return none();
+      found.user_ids = [...(body.user_ids || [])];
+      found.department_ids = [...(body.department_ids || [])];
+      return response({ role_id: found.role_id, user_ids: found.user_ids, department_ids: found.department_ids });
+    }
+    const roleItem = match(path, /^\/api\/org\/roles\/([^/]+)$/);
+    if (roleItem) {
+      const idx = data.roles.findIndex((item) => item.role_id === roleItem[1]);
+      if (idx === -1) return none();
+      if (method === "DELETE") {
+        data.roles.splice(idx, 1);
+        return response({ status: "deleted" });
+      }
+      return response(Object.assign(data.roles[idx], body));
+    }
+    if (path === "/api/org/scope") {
+      const ownDepts = user.department_ids || (user.departments || []).map((d) => d.department_id);
+      return response({
+        user,
+        own_department_ids: ownDepts,
+        subdepartment_ids: [],
+        own_department_user_ids: [user.user_id],
+        subdepartment_user_ids: [],
+      });
+    }
+    if (path === "/api/org/company") {
+      if (method === "PATCH") data.company = { director_user_id: body.director_user_id || null };
+      return response(data.company);
+    }
+    if (path === "/api/org/departments") {
+      if (method === "GET") return collection(data.departments, q);
+      const created = {
+        department_id: `dept-${++number}`,
+        name: body.name,
+        description: body.description || "",
+        unit_type: body.unit_type || "department",
+        parent_id: body.parent_id || null,
+        head_user_id: body.head_user_id || null,
+      };
+      data.departments.push(created);
+      const assigned = new Set([...(body.member_ids || []), ...(body.head_user_id ? [body.head_user_id] : [])]);
+      for (const item of data.users) {
+        if (!assigned.has(item.user_id)) continue;
+        const nextDepts = body.transfer_mode === "move"
+          ? [created.department_id]
+          : [...new Set([...(item.department_ids || []), created.department_id])];
+        assignments(item, { role_ids: item.role_ids || [], department_ids: nextDepts });
+      }
+      return response(created, 201);
+    }
     if (path === "/api/auth/invites" && method === "POST") {
       data.invites.set("invite-1", body);
       return response({ invite_path: "/invite/invite-1" }, 201);
@@ -106,8 +172,16 @@ export function crmFixture() {
     if (assignment) return response(assignments(data.users.find((item) => item.user_id === assignment[1]), body));
     const department = match(path, /^\/api\/org\/departments\/([^/]+)$/);
     if (department) {
-      const found = data.departments.find((item) => item.department_id === department[1]);
-      return found ? response(Object.assign(found, body)) : none();
+      const idx = data.departments.findIndex((item) => item.department_id === department[1]);
+      if (idx === -1) return none();
+      if (method === "DELETE") {
+        data.departments.splice(idx, 1);
+        for (const item of data.departments) {
+          if (item.parent_id === department[1]) item.parent_id = null;
+        }
+        return response({ status: "deleted" });
+      }
+      return response(Object.assign(data.departments[idx], body));
     }
 
     if (path === "/api/pipelines") {

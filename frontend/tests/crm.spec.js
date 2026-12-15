@@ -417,11 +417,12 @@ test("компания и мессенджер вверху, воронки ра
   const card = page.getByRole("article", { name: "Продажи" });
   await expect(card.getByText("Демо Менеджер", { exact: true })).toBeVisible();
   await card.getByRole("button", { name: "Сотрудники · Продажи" }).click();
-  await expect(page.getByRole("combobox", { name: "Фильтр по отделу" })).toHaveValue("sales");
-  await expect(page.getByRole("row").filter({ hasText: "staff@demo.example" })).toHaveCount(1);
-  await expect(page.getByRole("row").filter({ hasText: "admin@demo.example" })).toHaveCount(0);
-  await page.getByRole("button", { name: "Написать", exact: true }).click();
-  await expect(page.getByRole("dialog", { name: "Новый диалог" }).getByRole("combobox", { name: "Собеседник" })).toHaveValue("staff");
+  const departmentDialog = page.getByRole("dialog", { name: "Сотрудники · Продажи" });
+  await expect(departmentDialog).toBeVisible();
+  await expect(departmentDialog.getByRole("region", { name: "Руководитель" }).getByText("staff@demo.example")).toHaveCount(1);
+  await expect(departmentDialog.getByText("admin@demo.example")).toHaveCount(0);
+  await expect(departmentDialog.getByRole("button", { name: "Написать", exact: true })).toHaveCount(0);
+  await departmentDialog.getByRole("button", { name: "Закрыть", exact: true }).click();
 });
 
 test("схема компании перемещается за сетку, а карточки открываются по клику", async ({ page }) => {
@@ -455,7 +456,22 @@ test("схема компании перемещается за сетку, а �
   expect(await offset()).toEqual(afterPan);
   await page.mouse.up();
   await card.getByRole("button", { name: "Сотрудники · Компания", exact: true }).click();
-  await expect(page).toHaveURL(/\/company\?tab=employees$/);
+  await expect(page).toHaveURL(/\/company$/);
+  await expect(page.getByRole("dialog", { name: "Сотрудники · Компания" })).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  await canvas.getByRole("button", { name: "Добавить в компанию", exact: true }).click();
+  const typeDialog = page.getByRole("dialog", { name: "Добавить в структуру" });
+  await typeDialog.getByRole("radio", { name: /Команда/ }).click();
+  await typeDialog.getByRole("button", { name: "Продолжить" }).click();
+  const wizard = page.getByRole("dialog", { name: "Создание команды" });
+  await wizard.getByRole("textbox", { name: "Название" }).fill("Проектная группа");
+  await wizard.getByRole("textbox", { name: "Описание" }).fill("Временный запуск");
+  await wizard.getByRole("button", { name: "Продолжить" }).click();
+  await wizard.getByRole("button", { name: "добавлены как совместители" }).click();
+  await wizard.getByRole("option", { name: /Переведены из других отделов/ }).click();
+  await wizard.getByRole("button", { name: "Создать команду" }).click();
+  await expect(page.getByRole("article", { name: "Проектная группа" })).toBeVisible();
 });
 
 test("чаты сделок и задач открываются в разделах мессенджера", async ({ page }) => {

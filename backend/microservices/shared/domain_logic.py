@@ -1,8 +1,71 @@
+from collections import deque
 from dataclasses import dataclass
-from typing import Any, Dict, Iterable, List, Optional, Set
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 
 SORT_STEP = 1000
+
+PERMISSION_IMPLICATIONS: Dict[str, Tuple[str, ...]] = {
+    "tasks.work_all": (
+        "tasks.work_subdepartments",
+        "tasks.work_department",
+        "tasks.work_own",
+        "tasks.view_all",
+        "tasks.view_subdepartments",
+        "tasks.view_department",
+    ),
+    "tasks.work_subdepartments": ("tasks.work_own", "tasks.view_subdepartments"),
+    "tasks.work_department": ("tasks.work_own", "tasks.view_department"),
+    "tasks.view_all": ("tasks.view_subdepartments", "tasks.view_department"),
+    "boards.work": ("boards.view",),
+    "pipelines.work": ("pipelines.view",),
+    "deals.work_all": (
+        "deals.work_subdepartments",
+        "deals.work_department",
+        "deals.work_own",
+        "deals.view_all",
+        "deals.view_subdepartments",
+        "deals.view_department",
+    ),
+    "deals.work_subdepartments": ("deals.work_own", "deals.view_subdepartments"),
+    "deals.work_department": ("deals.work_own", "deals.view_department"),
+    "deals.view_all": ("deals.view_subdepartments", "deals.view_department"),
+    "contacts.work": ("contacts.view",),
+    "org.manage": ("users.invite",),
+}
+
+LEGACY_PERMISSION_MAP: Dict[str, Tuple[str, ...]] = {
+    "deals.view": ("deals.view_all", "pipelines.view"),
+    "deals.edit": ("deals.work_own",),
+    "deals.edit_all": ("deals.work_all",),
+    "pipelines.manage": ("pipelines.work",),
+    "contacts.edit": ("contacts.work",),
+    "tasks.view": ("boards.view",),
+    "tasks.create": ("tasks.work_own",),
+    "tasks.boards.manage": ("boards.work", "tasks.work_all"),
+}
+
+
+def expand_permissions(perms: Optional[Dict[str, Any]]) -> Dict[str, bool]:
+    """Разворачивает права с учётом иерархии ('работа' -> 'просмотр', 'все' -> 'отдел' -> 'свои')
+    и обратной совместимости со старыми ключами."""
+    if not isinstance(perms, dict):
+        return {}
+    expanded: Dict[str, bool] = {k: bool(v) for k, v in perms.items()}
+    if expanded.get("*"):
+        expanded["*"] = True
+        return expanded
+
+    queue = deque([k for k, v in expanded.items() if v])
+    seen = set(queue)
+    while queue:
+        key = queue.popleft()
+        for target in (*LEGACY_PERMISSION_MAP.get(key, ()), *PERMISSION_IMPLICATIONS.get(key, ())):
+            expanded[target] = True
+            if target not in seen:
+                seen.add(target)
+                queue.append(target)
+    return expanded
 
 
 def merge_permissions(role_permissions_list: Iterable[Dict[str, Any]]) -> Dict[str, bool]:
@@ -70,3 +133,37 @@ def resolve_hierarchy_successor(
                 return head
             current_id = dept.parent_id
     return None
+
+
+def compute_department_scopes(
+    user_department_ids: Iterable[str],
+    departments: Iterable[DepartmentNode],
+    user_id: Optional[str] = None,
+) -> Tuple[Set[str], Set[str]]:
+    """Возвращает (own_department_ids, descendant_department_ids) по дереву отделов:
+    1) own_department_ids: отделы, где пользователь состоит или является руководителем;
+    2) descendant_department_ids: все дочерние и внучатые отделы ниже own_department_ids."""
+    dept_map = {d.department_id: d for d in departments}
+    own_ids: Set[str] = {did for did in user_department_ids if did in dept_map}
+    if user_id:
+        for dept in dept_map.values():
+            if dept.head_user_id == user_id:
+                own_ids.add(dept.department_id)
+
+    children_by_parent: Dict[str, List[str]] = {}
+    for dept in dept_map.values():
+        if dept.parent_id and dept.parent_id in dept_map:
+            children_by_parent.setdefault(dept.parent_id, []).append(dept.department_id)
+
+    descendants: Set[str] = set()
+    queue = deque(own_ids)
+    visited = set(own_ids)
+    while queue:
+        current = queue.popleft()
+        for child_id in children_by_parent.get(current, ()):
+            if child_id in visited:
+                continue
+            visited.add(child_id)
+            descendants.add(child_id)
+            queue.append(child_id)
+    return own_ids, descendants

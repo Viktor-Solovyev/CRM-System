@@ -6,7 +6,7 @@ import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -14,7 +14,12 @@ from pydantic import BaseModel, Field
 
 from microservices.shared.config import load_config
 from microservices.shared.db import apply_schema_file, create_database
-from microservices.shared.domain_logic import DepartmentNode, resolve_hierarchy_successor
+from microservices.shared.domain_logic import (
+    DepartmentNode,
+    compute_department_scopes,
+    expand_permissions,
+    resolve_hierarchy_successor,
+)
 from microservices.shared.events import KafkaProducerClient, build_event_envelope
 from microservices.shared.health import create_health_router
 from microservices.shared.security import (
@@ -35,41 +40,47 @@ ALLOWED_AVATAR_PREFIXES = ("data:image/png;base64,", "data:image/jpeg;base64,", 
 
 ROLE_PRESETS = [
     (
-        "Администратор",
-        "Полный доступ ко всем разделам, настройкам компании и правам",
+        "Полный доступ",
+        "Системный профиль для Администратора и Директора компании — полный доступ ко всем разделам и правам",
         True,
         {"*": True},
     ),
     (
         "Руководитель отдела",
-        "Управление воронками, сделками, клиентами, задачами и приглашениями",
-        True,
+        "Работа с задачами и сделками своего и дочерних отделов, настройка воронок, досок и приглашения",
+        False,
         {
-            "deals.view": True,
-            "deals.edit": True,
-            "deals.edit_all": True,
-            "pipelines.manage": True,
+            "tasks.view_department": True,
+            "tasks.view_subdepartments": True,
+            "tasks.work_own": True,
+            "tasks.work_department": True,
+            "tasks.work_subdepartments": True,
+            "tasks.assign_other_departments": True,
+            "boards.view": True,
+            "boards.work": True,
+            "pipelines.view": True,
+            "pipelines.work": True,
+            "deals.view_department": True,
+            "deals.view_subdepartments": True,
+            "deals.work_own": True,
+            "deals.work_department": True,
+            "deals.work_subdepartments": True,
             "contacts.view": True,
-            "contacts.edit": True,
-            "tasks.view": True,
-            "tasks.create": True,
-            "tasks.boards.manage": True,
-            "org.view": True,
+            "contacts.work": True,
             "users.invite": True,
         },
     ),
     (
         "Менеджер",
-        "Ведение сделок, клиентов, организаций и задач",
-        True,
+        "Работа со своими задачами и сделками, просмотр воронок, досок и клиентов",
+        False,
         {
-            "deals.view": True,
-            "deals.edit": True,
+            "tasks.work_own": True,
+            "boards.view": True,
+            "pipelines.view": True,
+            "deals.work_own": True,
             "contacts.view": True,
-            "contacts.edit": True,
-            "tasks.view": True,
-            "tasks.create": True,
-            "org.view": True,
+            "contacts.work": True,
         },
     ),
 ]
@@ -90,35 +101,58 @@ async def _load_user_context(user_id: str) -> Optional[Dict[str, Any]]:
     if not user_row or not user_row["is_active"]:
         return None
 
-    role_rows = await database.fetch_all(
+    dept_rows = await database.fetch_all(
+        """SELECT DISTINCT d.department_id, d.name
+           FROM auth_schema.departments d
+           LEFT JOIN auth_schema.user_departments ud
+             ON ud.department_id = d.department_id AND ud.user_id = :uid
+           WHERE ud.user_id = :uid OR d.head_user_id = :uid""",
+        {"uid": user_id},
+    )
+    department_ids = [str(row["department_id"]) for row in dept_rows]
+    departments = [{"department_id": str(row["department_id"]), "name": row["name"]} for row in dept_rows]
+
+    direct_role_rows = await database.fetch_all(
         """SELECT r.role_id, r.name, r.permissions
            FROM auth_schema.roles r
            JOIN auth_schema.user_roles ur ON ur.role_id = r.role_id
            WHERE ur.user_id = :uid""",
         {"uid": user_id},
     )
-    dept_rows = await database.fetch_all(
-        """SELECT d.department_id, d.name
-           FROM auth_schema.departments d
-           JOIN auth_schema.user_departments ud ON ud.department_id = d.department_id
-           WHERE ud.user_id = :uid""",
-        {"uid": user_id},
-    )
+    dept_role_rows = []
+    if department_ids:
+        placeholders = ", ".join(f":d{i}" for i in range(len(department_ids)))
+        dparams = {f"d{i}": did for i, did in enumerate(department_ids)}
+        dept_role_rows = await database.fetch_all(
+            f"""SELECT DISTINCT r.role_id, r.name, r.permissions
+                FROM auth_schema.roles r
+                JOIN auth_schema.department_roles dr ON dr.role_id = r.role_id
+                WHERE dr.department_id IN ({placeholders})""",
+            dparams,
+        )
 
     parsed_perms = []
     role_ids = []
     roles = []
-    for row in role_rows:
+    seen_roles = set()
+    direct_role_ids = [str(row["role_id"]) for row in direct_role_rows]
+    for row in [*direct_role_rows, *dept_role_rows]:
         perms = row["permissions"]
         if isinstance(perms, str):
             perms = json.loads(perms)
         parsed_perms.append(perms)
         rid = str(row["role_id"])
-        role_ids.append(rid)
-        roles.append({"role_id": rid, "name": row["name"]})
+        if rid not in seen_roles:
+            seen_roles.add(rid)
+            role_ids.append(rid)
+            roles.append({"role_id": rid, "name": row["name"]})
 
-    department_ids = [str(row["department_id"]) for row in dept_rows]
-    departments = [{"department_id": str(row["department_id"]), "name": row["name"]} for row in dept_rows]
+    director_id = await database.fetch_val("SELECT director_user_id FROM auth_schema.company_settings WHERE id = 1")
+    admin_email = os.getenv("FIRST_ADMIN_EMAIL", "admin@company.local").strip().lower()
+    if (director_id and str(director_id) == str(user_id)) or user_row["email"].strip().lower() == admin_email:
+        parsed_perms.append({"*": True})
+
+    merged_perms = expand_permissions(merge_permissions(parsed_perms))
 
     return {
         "user_id": str(user_row["user_id"]),
@@ -127,8 +161,9 @@ async def _load_user_context(user_id: str) -> Optional[Dict[str, Any]]:
         "avatar": user_row["avatar"],
         "is_active": user_row["is_active"],
         "token_version": int(user_row["token_version"]),
-        "permissions": merge_permissions(parsed_perms),
+        "permissions": merged_perms,
         "role_ids": role_ids,
+        "direct_role_ids": direct_role_ids,
         "department_ids": department_ids,
         "roles": roles,
         "departments": departments,
@@ -160,20 +195,47 @@ get_current_user = make_auth_dependency(
 
 
 async def _seed_defaults() -> None:
-    for name, desc, is_sys, perms in ROLE_PRESETS:
+    # Единственная системная роль — «Полный доступ»; мигрируем старую «Администратор» при её наличии
+    full_role = await database.fetch_one("SELECT role_id FROM auth_schema.roles WHERE name = 'Полный доступ'")
+    old_admin_role = await database.fetch_one("SELECT role_id FROM auth_schema.roles WHERE name = 'Администратор'")
+    full_name, full_desc, full_sys, full_perms = ROLE_PRESETS[0]
+    if old_admin_role and not full_role:
+        await database.execute(
+            """UPDATE auth_schema.roles
+               SET name = :name, description = :desc, is_system = TRUE, permissions = CAST(:perms AS jsonb)
+               WHERE role_id = :rid""",
+            {"rid": str(old_admin_role["role_id"]), "name": full_name, "desc": full_desc, "perms": json.dumps(full_perms)},
+        )
+    else:
         await database.execute(
             """INSERT INTO auth_schema.roles (name, description, is_system, permissions)
                VALUES (:name, :desc, :is_sys, CAST(:perms AS jsonb))
                ON CONFLICT (name) DO NOTHING""",
-            {"name": name, "desc": desc, "is_sys": is_sys, "perms": json.dumps(perms)},
+            {"name": full_name, "desc": full_desc, "is_sys": full_sys, "perms": json.dumps(full_perms)},
         )
-        if name == "Руководитель отдела":
-            await database.execute(
-                """UPDATE auth_schema.roles
-                   SET permissions = CAST(:perms AS jsonb)
-                   WHERE name = 'Руководитель отдела' AND is_system = TRUE AND NOT (permissions ? 'deals.edit')""",
-                {"perms": json.dumps(perms)},
-            )
+
+    # Шаблонные редактируемые роли по умолчанию (Руководитель отдела, Менеджер)
+    has_editable_roles = await database.fetch_val("SELECT COUNT(*) FROM auth_schema.roles WHERE is_system = FALSE")
+    old_sys_templates = await database.fetch_val(
+        "SELECT COUNT(*) FROM auth_schema.roles WHERE name IN ('Руководитель отдела', 'Менеджер') AND is_system = TRUE"
+    )
+    if not has_editable_roles or old_sys_templates:
+        for name, desc, is_sys, perms in ROLE_PRESETS[1:]:
+            existing = await database.fetch_one("SELECT role_id, is_system, permissions FROM auth_schema.roles WHERE name = :name", {"name": name})
+            if not existing:
+                await database.execute(
+                    """INSERT INTO auth_schema.roles (name, description, is_system, permissions)
+                       VALUES (:name, :desc, FALSE, CAST(:perms AS jsonb))
+                       ON CONFLICT (name) DO NOTHING""",
+                    {"name": name, "desc": desc, "perms": json.dumps(perms)},
+                )
+            elif existing["is_system"]:
+                await database.execute(
+                    """UPDATE auth_schema.roles
+                       SET is_system = FALSE, description = :desc, permissions = CAST(:perms AS jsonb)
+                       WHERE role_id = :rid""",
+                    {"rid": str(existing["role_id"]), "desc": desc, "perms": json.dumps(perms)},
+                )
 
     existing_user = await database.fetch_one("SELECT user_id FROM auth_schema.users LIMIT 1")
     if existing_user:
@@ -199,7 +261,7 @@ async def _seed_defaults() -> None:
     )
 
     admin_role = await database.fetch_one(
-        "SELECT role_id FROM auth_schema.roles WHERE name = 'Администратор'"
+        "SELECT role_id FROM auth_schema.roles WHERE name = 'Полный доступ'"
     )
     if admin_role:
         await database.execute(
@@ -208,19 +270,11 @@ async def _seed_defaults() -> None:
             {"uid": admin_id, "rid": str(admin_role["role_id"])},
         )
 
-    dept_count = await database.fetch_val("SELECT COUNT(*) FROM auth_schema.departments")
-    if not dept_count:
-        dept_id = str(uuid.uuid4())
-        await database.execute(
-            """INSERT INTO auth_schema.departments (department_id, name, parent_id, head_user_id)
-               VALUES (:did, 'Руководство', NULL, :uid)""",
-            {"did": dept_id, "uid": admin_id},
-        )
-        await database.execute(
-            """INSERT INTO auth_schema.user_departments (user_id, department_id)
-               VALUES (:uid, :did) ON CONFLICT DO NOTHING""",
-            {"uid": admin_id, "did": dept_id},
-        )
+    await database.execute(
+        """INSERT INTO auth_schema.company_settings (id, director_user_id)
+           VALUES (1, :uid) ON CONFLICT (id) DO NOTHING""",
+        {"uid": admin_id},
+    )
 
 
 async def _flush_outbox_once() -> None:
@@ -313,6 +367,10 @@ class InviteAcceptRequest(BaseModel):
     password: str = Field(min_length=8, max_length=255)
 
 
+class CompanySettingsRequest(BaseModel):
+    director_user_id: Optional[str] = None
+
+
 class ProfileUpdateRequest(BaseModel):
     full_name: Optional[str] = Field(default=None, min_length=2, max_length=200)
     avatar: Optional[str] = None
@@ -320,8 +378,12 @@ class ProfileUpdateRequest(BaseModel):
 
 class DepartmentRequest(BaseModel):
     name: str = Field(min_length=2, max_length=150)
+    description: str = Field(default="", max_length=1000)
+    unit_type: Literal["department", "team"] = "department"
     parent_id: Optional[str] = None
     head_user_id: Optional[str] = None
+    member_ids: Optional[List[str]] = None
+    transfer_mode: Literal["move", "add"] = "add"
 
 
 class RoleRequest(BaseModel):
@@ -332,6 +394,11 @@ class RoleRequest(BaseModel):
 
 class UserAssignmentsRequest(BaseModel):
     role_ids: List[str] = Field(default_factory=list)
+    department_ids: List[str] = Field(default_factory=list)
+
+
+class RoleAssignmentsRequest(BaseModel):
+    user_ids: List[str] = Field(default_factory=list)
     department_ids: List[str] = Field(default_factory=list)
 
 
@@ -579,7 +646,7 @@ async def update_profile(body: ProfileUpdateRequest, current_user: CurrentUser =
 
 @app.post("/api/users/{user_id}/deactivate")
 async def deactivate_user(user_id: str, current_user: CurrentUser = Depends(get_current_user)):
-    require_permission(current_user, "*")
+    require_permission(current_user, "org.manage")
     if user_id == current_user.user_id:
         raise HTTPException(status_code=400, detail="Нельзя деактивировать самого себя")
 
@@ -632,6 +699,13 @@ async def deactivate_user(user_id: str, current_user: CurrentUser = Depends(get_
             departments_by_id=departments_by_id,
             active_user_ids=active_ids,
         )
+        if not successor_id:
+            director_id = await database.fetch_val(
+                "SELECT director_user_id FROM auth_schema.company_settings WHERE id = 1"
+            )
+            director_str = str(director_id) if director_id else None
+            if director_str and director_str != user_id and director_str in active_ids:
+                successor_id = director_str
 
         event = build_event_envelope(
             event_type="user_deactivated",
@@ -672,43 +746,164 @@ async def deactivate_user(user_id: str, current_user: CurrentUser = Depends(get_
     }
 
 
+@app.get("/api/org/scope")
+async def get_org_scope(current_user: CurrentUser = Depends(get_current_user)):
+    ctx = await _load_user_context(current_user.user_id)
+    if not ctx:
+        raise HTTPException(status_code=401, detail="Сессия недействительна")
+    dept_rows = await database.fetch_all(
+        "SELECT department_id, parent_id, head_user_id FROM auth_schema.departments"
+    )
+    nodes = [
+        DepartmentNode(
+            department_id=str(r["department_id"]),
+            parent_id=str(r["parent_id"]) if r["parent_id"] else None,
+            head_user_id=str(r["head_user_id"]) if r["head_user_id"] else None,
+        )
+        for r in dept_rows
+    ]
+    own_depts, sub_depts = compute_department_scopes(ctx["department_ids"], nodes, user_id=current_user.user_id)
+
+    active_rows = await database.fetch_all("SELECT user_id FROM auth_schema.users WHERE is_active = TRUE")
+    active_ids = {str(r["user_id"]) for r in active_rows}
+    ud_rows = await database.fetch_all("SELECT user_id, department_id FROM auth_schema.user_departments")
+
+    own_user_ids = {current_user.user_id}
+    sub_user_ids = set()
+    for node in nodes:
+        if node.head_user_id and node.head_user_id in active_ids:
+            if node.department_id in own_depts:
+                own_user_ids.add(node.head_user_id)
+            elif node.department_id in sub_depts:
+                sub_user_ids.add(node.head_user_id)
+    for r in ud_rows:
+        uid = str(r["user_id"])
+        did = str(r["department_id"])
+        if uid not in active_ids:
+            continue
+        if did in own_depts:
+            own_user_ids.add(uid)
+        elif did in sub_depts:
+            sub_user_ids.add(uid)
+
+    return {
+        "user": ctx,
+        "own_department_ids": sorted(own_depts),
+        "subdepartment_ids": sorted(sub_depts),
+        "own_department_user_ids": sorted(own_user_ids),
+        "subdepartment_user_ids": sorted(sub_user_ids),
+    }
+
+
+@app.get("/api/org/company")
+async def get_company_settings(current_user: CurrentUser = Depends(get_current_user)):
+    row = await database.fetch_one("SELECT director_user_id FROM auth_schema.company_settings WHERE id = 1")
+    return {"director_user_id": str(row["director_user_id"]) if row and row["director_user_id"] else None}
+
+
+@app.patch("/api/org/company")
+async def update_company_settings(body: CompanySettingsRequest, current_user: CurrentUser = Depends(get_current_user)):
+    require_permission(current_user, "org.manage")
+    if body.director_user_id:
+        exists = await database.fetch_one(
+            "SELECT user_id FROM auth_schema.users WHERE user_id = :uid AND is_active = TRUE",
+            {"uid": body.director_user_id},
+        )
+        if not exists:
+            raise HTTPException(status_code=404, detail="Выбранный директор не найден или деактивирован")
+    await database.execute(
+        """INSERT INTO auth_schema.company_settings (id, director_user_id)
+           VALUES (1, :uid)
+           ON CONFLICT (id) DO UPDATE SET director_user_id = EXCLUDED.director_user_id, updated_at = now()""",
+        {"uid": body.director_user_id},
+    )
+    return {"director_user_id": body.director_user_id}
+
+
 @app.get("/api/org/departments")
 async def list_departments(current_user: CurrentUser = Depends(get_current_user)):
     rows = await database.fetch_all(
-        "SELECT department_id, name, parent_id, head_user_id, created_at FROM auth_schema.departments ORDER BY name"
+        "SELECT department_id, name, description, unit_type, parent_id, head_user_id, created_at FROM auth_schema.departments ORDER BY name"
     )
     return {"items": [dict(r) for r in rows]}
 
 
 @app.post("/api/org/departments", status_code=201)
 async def create_department(body: DepartmentRequest, current_user: CurrentUser = Depends(get_current_user)):
-    require_permission(current_user, "*")
+    require_permission(current_user, "org.manage")
     dept_id = str(uuid.uuid4())
-    await database.execute(
-        """INSERT INTO auth_schema.departments (department_id, name, parent_id, head_user_id)
-           VALUES (:did, :name, :pid, :hid)""",
-        {"did": dept_id, "name": body.name.strip(), "pid": body.parent_id, "hid": body.head_user_id},
-    )
-    return {"department_id": dept_id, "name": body.name.strip(), "parent_id": body.parent_id, "head_user_id": body.head_user_id}
+    name = body.name.strip()
+    description = body.description.strip()
+    assigned_ids = list(dict.fromkeys(
+        uid for uid in [*(body.member_ids or []), body.head_user_id] if uid
+    ))
+    async with database.transaction():
+        await database.execute(
+            """INSERT INTO auth_schema.departments (department_id, name, description, unit_type, parent_id, head_user_id)
+               VALUES (:did, :name, :desc, :utype, :pid, :hid)""",
+            {
+                "did": dept_id,
+                "name": name,
+                "desc": description,
+                "utype": body.unit_type,
+                "pid": body.parent_id,
+                "hid": body.head_user_id,
+            },
+        )
+        for uid in assigned_ids:
+            if body.transfer_mode == "move":
+                await database.execute(
+                    "DELETE FROM auth_schema.user_departments WHERE user_id = :uid",
+                    {"uid": uid},
+                )
+            await database.execute(
+                """INSERT INTO auth_schema.user_departments (user_id, department_id)
+                   VALUES (:uid, :did) ON CONFLICT DO NOTHING""",
+                {"uid": uid, "did": dept_id},
+            )
+    return {
+        "department_id": dept_id,
+        "name": name,
+        "description": description,
+        "unit_type": body.unit_type,
+        "parent_id": body.parent_id,
+        "head_user_id": body.head_user_id,
+    }
 
 
 @app.patch("/api/org/departments/{department_id}")
 async def update_department(department_id: str, body: DepartmentRequest, current_user: CurrentUser = Depends(get_current_user)):
-    require_permission(current_user, "*")
+    require_permission(current_user, "org.manage")
     if body.parent_id == department_id:
         raise HTTPException(status_code=400, detail="Отдел не может ссылаться сам на себя")
+    name = body.name.strip()
+    description = body.description.strip()
     await database.execute(
         """UPDATE auth_schema.departments
-           SET name = :name, parent_id = :pid, head_user_id = :hid
+           SET name = :name, description = :desc, unit_type = :utype, parent_id = :pid, head_user_id = :hid
            WHERE department_id = :did""",
-        {"did": department_id, "name": body.name.strip(), "pid": body.parent_id, "hid": body.head_user_id},
+        {
+            "did": department_id,
+            "name": name,
+            "desc": description,
+            "utype": body.unit_type,
+            "pid": body.parent_id,
+            "hid": body.head_user_id,
+        },
     )
-    return {"department_id": department_id, "name": body.name.strip(), "parent_id": body.parent_id, "head_user_id": body.head_user_id}
+    return {
+        "department_id": department_id,
+        "name": name,
+        "description": description,
+        "unit_type": body.unit_type,
+        "parent_id": body.parent_id,
+        "head_user_id": body.head_user_id,
+    }
 
 
 @app.delete("/api/org/departments/{department_id}")
 async def delete_department(department_id: str, current_user: CurrentUser = Depends(get_current_user)):
-    require_permission(current_user, "*")
+    require_permission(current_user, "org.manage")
     await database.execute("DELETE FROM auth_schema.departments WHERE department_id = :did", {"did": department_id})
     return {"status": "deleted"}
 
@@ -716,44 +911,102 @@ async def delete_department(department_id: str, current_user: CurrentUser = Depe
 @app.get("/api/org/roles")
 async def list_roles(current_user: CurrentUser = Depends(get_current_user)):
     rows = await database.fetch_all(
-        "SELECT role_id, name, description, is_system, permissions, created_at FROM auth_schema.roles ORDER BY is_system DESC, name"
+        "SELECT role_id, name, description, is_system, permissions, created_at FROM auth_schema.roles ORDER BY is_system DESC, created_at ASC, role_id ASC"
     )
+    ur_rows = await database.fetch_all("SELECT role_id, user_id FROM auth_schema.user_roles")
+    dr_rows = await database.fetch_all("SELECT role_id, department_id FROM auth_schema.department_roles")
+    users_by_role: Dict[str, List[str]] = {}
+    depts_by_role: Dict[str, List[str]] = {}
+    for row in ur_rows:
+        users_by_role.setdefault(str(row["role_id"]), []).append(str(row["user_id"]))
+    for row in dr_rows:
+        depts_by_role.setdefault(str(row["role_id"]), []).append(str(row["department_id"]))
+
     items = []
     for r in rows:
         item = dict(r)
-        if isinstance(item["permissions"], str):
-            item["permissions"] = json.loads(item["permissions"])
+        rid = str(item["role_id"])
+        item["role_id"] = rid
+        perms = item["permissions"]
+        if isinstance(perms, str):
+            perms = json.loads(perms)
+        item["permissions"] = {"*": True} if item["is_system"] else expand_permissions(perms)
+        item["user_ids"] = users_by_role.get(rid, [])
+        item["department_ids"] = depts_by_role.get(rid, [])
         items.append(item)
     return {"items": items}
 
 
 @app.post("/api/org/roles", status_code=201)
 async def create_role(body: RoleRequest, current_user: CurrentUser = Depends(get_current_user)):
-    require_permission(current_user, "*")
+    require_permission(current_user, "org.manage")
     role_id = str(uuid.uuid4())
+    perms = expand_permissions(body.permissions)
     await database.execute(
         """INSERT INTO auth_schema.roles (role_id, name, description, is_system, permissions)
            VALUES (:rid, :name, :desc, FALSE, CAST(:perms AS jsonb))""",
-        {"rid": role_id, "name": body.name.strip(), "desc": body.description.strip(), "perms": json.dumps(body.permissions)},
+        {"rid": role_id, "name": body.name.strip(), "desc": body.description.strip(), "perms": json.dumps(perms)},
     )
-    return {"role_id": role_id, "name": body.name.strip(), "description": body.description.strip(), "permissions": body.permissions}
+    return {
+        "role_id": role_id,
+        "name": body.name.strip(),
+        "description": body.description.strip(),
+        "is_system": False,
+        "permissions": perms,
+        "user_ids": [],
+        "department_ids": [],
+    }
 
 
 @app.patch("/api/org/roles/{role_id}")
 async def update_role(role_id: str, body: RoleRequest, current_user: CurrentUser = Depends(get_current_user)):
-    require_permission(current_user, "*")
+    require_permission(current_user, "org.manage")
+    existing = await database.fetch_one("SELECT is_system FROM auth_schema.roles WHERE role_id = :rid", {"rid": role_id})
+    if not existing:
+        raise HTTPException(status_code=404, detail="Роль не найдена")
+    if existing["is_system"]:
+        raise HTTPException(status_code=400, detail="Системную роль «Полный доступ» нельзя изменять")
+    perms = expand_permissions(body.permissions)
     await database.execute(
         """UPDATE auth_schema.roles
            SET name = :name, description = :desc, permissions = CAST(:perms AS jsonb)
            WHERE role_id = :rid""",
-        {"rid": role_id, "name": body.name.strip(), "desc": body.description.strip(), "perms": json.dumps(body.permissions)},
+        {"rid": role_id, "name": body.name.strip(), "desc": body.description.strip(), "perms": json.dumps(perms)},
     )
-    return {"role_id": role_id, "name": body.name.strip(), "description": body.description.strip(), "permissions": body.permissions}
+    return {"role_id": role_id, "name": body.name.strip(), "description": body.description.strip(), "permissions": perms}
+
+
+@app.put("/api/org/roles/{role_id}/assignments")
+async def update_role_assignments(
+    role_id: str,
+    body: RoleAssignmentsRequest,
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    require_permission(current_user, "org.manage")
+    existing = await database.fetch_one("SELECT role_id FROM auth_schema.roles WHERE role_id = :rid", {"rid": role_id})
+    if not existing:
+        raise HTTPException(status_code=404, detail="Роль не найдена")
+    user_ids = list(dict.fromkeys(uid for uid in body.user_ids if uid))
+    dept_ids = list(dict.fromkeys(did for did in body.department_ids if did))
+    async with database.transaction():
+        await database.execute("DELETE FROM auth_schema.user_roles WHERE role_id = :rid", {"rid": role_id})
+        await database.execute("DELETE FROM auth_schema.department_roles WHERE role_id = :rid", {"rid": role_id})
+        for uid in user_ids:
+            await database.execute(
+                "INSERT INTO auth_schema.user_roles (user_id, role_id) VALUES (:uid, :rid) ON CONFLICT DO NOTHING",
+                {"uid": uid, "rid": role_id},
+            )
+        for did in dept_ids:
+            await database.execute(
+                "INSERT INTO auth_schema.department_roles (department_id, role_id) VALUES (:did, :rid) ON CONFLICT DO NOTHING",
+                {"did": did, "rid": role_id},
+            )
+    return {"role_id": role_id, "user_ids": user_ids, "department_ids": dept_ids}
 
 
 @app.delete("/api/org/roles/{role_id}")
 async def delete_role(role_id: str, current_user: CurrentUser = Depends(get_current_user)):
-    require_permission(current_user, "*")
+    require_permission(current_user, "org.manage")
     role = await database.fetch_one("SELECT is_system FROM auth_schema.roles WHERE role_id = :rid", {"rid": role_id})
     if not role:
         raise HTTPException(status_code=404, detail="Роль не найдена")
@@ -769,7 +1022,7 @@ async def update_user_assignments(
     body: UserAssignmentsRequest,
     current_user: CurrentUser = Depends(get_current_user),
 ):
-    require_permission(current_user, "*")
+    require_permission(current_user, "org.manage")
     async with database.transaction():
         await database.execute("DELETE FROM auth_schema.user_roles WHERE user_id = :uid", {"uid": user_id})
         await database.execute("DELETE FROM auth_schema.user_departments WHERE user_id = :uid", {"uid": user_id})

@@ -16,9 +16,20 @@ CREATE TABLE IF NOT EXISTS auth_schema.users (
 CREATE TABLE IF NOT EXISTS auth_schema.departments (
     department_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     name VARCHAR(150) NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    unit_type VARCHAR(20) NOT NULL DEFAULT 'department',
     parent_id UUID REFERENCES auth_schema.departments(department_id) ON DELETE SET NULL,
     head_user_id UUID REFERENCES auth_schema.users(user_id) ON DELETE SET NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+ALTER TABLE auth_schema.departments ADD COLUMN IF NOT EXISTS description TEXT NOT NULL DEFAULT '';
+ALTER TABLE auth_schema.departments ADD COLUMN IF NOT EXISTS unit_type VARCHAR(20) NOT NULL DEFAULT 'department';
+
+CREATE TABLE IF NOT EXISTS auth_schema.company_settings (
+    id INT PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+    director_user_id UUID REFERENCES auth_schema.users(user_id) ON DELETE SET NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 CREATE TABLE IF NOT EXISTS auth_schema.roles (
@@ -40,6 +51,12 @@ CREATE TABLE IF NOT EXISTS auth_schema.user_roles (
     user_id UUID NOT NULL REFERENCES auth_schema.users(user_id) ON DELETE CASCADE,
     role_id UUID NOT NULL REFERENCES auth_schema.roles(role_id) ON DELETE CASCADE,
     PRIMARY KEY (user_id, role_id)
+);
+
+CREATE TABLE IF NOT EXISTS auth_schema.department_roles (
+    department_id UUID NOT NULL REFERENCES auth_schema.departments(department_id) ON DELETE CASCADE,
+    role_id UUID NOT NULL REFERENCES auth_schema.roles(role_id) ON DELETE CASCADE,
+    PRIMARY KEY (department_id, role_id)
 );
 
 CREATE TABLE IF NOT EXISTS auth_schema.invites (

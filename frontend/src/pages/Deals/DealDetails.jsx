@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { api, can } from "../../api/client";
 import EntityChat from "../../components/EntityChat/EntityChat";
+import ConfirmAction from "../../components/Modal/ConfirmAction";
 import Modal from "../../components/Modal/Modal";
 import Pagination from "../../components/Pagination/Pagination";
 import RequestState from "../../components/RequestState/RequestState";
@@ -42,7 +43,7 @@ function RelatedTasks({ deal, users, currentUser }) {
 
   return (
     <div className="form-stack">
-      {can(currentUser, "tasks.create") && !creating && (
+      {can(currentUser, "tasks.work_own") && !creating && (
         <div><button className="btn btn-primary btn-sm" onClick={() => setCreating(true)}>+ Задача по сделке</button></div>
       )}
       {creating && (
@@ -82,8 +83,10 @@ function RelatedTasks({ deal, users, currentUser }) {
 export default function DealDetails({ dealId, currentUser, pipelines, onClose, onChanged, initialTab = "details" }) {
   const [tab, setTab] = useState(initialTab);
   const [editing, setEditing] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const [stageChoice, setStageChoice] = useState("");
   const request = useApiResource(`/api/deals/${dealId}`);
+  const orgScope = useApiResource("/api/org/scope").data;
   const deal = request.data;
   const users = useApiResource("/api/users").data?.items || [];
   const canSeeContacts = can(currentUser, "contacts.view");
@@ -95,8 +98,8 @@ export default function DealDetails({ dealId, currentUser, pipelines, onClose, o
   const stageChange = useSubmit();
   const fieldChange = useSubmit();
   const enabledFields = fields.data?.visible_fields || OPTIONAL_FIELDS.map(({ key }) => key);
-  const isEditable = canEditDeal(currentUser, deal);
-  const canSeeTasks = can(currentUser, "tasks.view");
+  const isEditable = canEditDeal(currentUser, deal, orgScope);
+  const canSeeTasks = true;
   const stages = pipelines.find((pipeline) => pipeline.pipeline_id === deal?.pipeline_id)?.stages || [];
   const contractHref = httpLink(deal?.contract_url);
   const refreshDeal = () => { request.reload(); onChanged(); };
@@ -147,6 +150,7 @@ export default function DealDetails({ dealId, currentUser, pipelines, onClose, o
             {isEditable && <>
               <div className="form-actions">
                 <button className="btn" disabled={stageChange.pending || request.loading} onClick={() => setEditing(true)}>Редактировать сделку</button>
+                <button className="btn btn-danger" disabled={stageChange.pending || request.loading} onClick={() => setConfirmDelete(true)}>Удалить сделку</button>
               </div>
               {stages.length > 1 && (
                 <form className="inline-form stage-move-form" onSubmit={(event) => {
@@ -205,6 +209,21 @@ export default function DealDetails({ dealId, currentUser, pipelines, onClose, o
             </div>
           )}
         </div>
+      )}
+      {confirmDelete && deal && (
+        <ConfirmAction
+          title="Удаление сделки"
+          buttonLabel="Удалить сделку"
+          onClose={() => setConfirmDelete(false)}
+          onConfirm={async () => {
+            await api(`/api/deals/${deal.deal_id}`, { method: "DELETE" });
+            onChanged();
+            onClose();
+            toast("Сделка удалена");
+          }}
+        >
+          <p>Удалить сделку «{deal.title}»?</p>
+        </ConfirmAction>
       )}
     </Modal>
   );

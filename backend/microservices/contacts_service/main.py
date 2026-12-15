@@ -145,7 +145,7 @@ async def check_company_duplicates(
 
 @app.post("/api/companies", status_code=201)
 async def create_company(body: CompanyCreate, current_user: CurrentUser = Depends(get_current_user)):
-    require_permission(current_user, "contacts.edit")
+    require_permission(current_user, "contacts.work")
     company_id = str(uuid.uuid4())
     data = body.model_dump()
     await database.execute(
@@ -189,7 +189,7 @@ async def get_company(company_id: str, current_user: CurrentUser = Depends(get_c
 
 @app.patch("/api/companies/{company_id}")
 async def update_company(company_id: str, body: CompanyCreate, current_user: CurrentUser = Depends(get_current_user)):
-    require_permission(current_user, "contacts.edit")
+    require_permission(current_user, "contacts.work")
     data = body.model_dump()
     await database.execute(
         """UPDATE contacts_schema.companies
@@ -210,7 +210,7 @@ async def update_company(company_id: str, body: CompanyCreate, current_user: Cur
 
 @app.delete("/api/companies/{company_id}")
 async def delete_company(company_id: str, current_user: CurrentUser = Depends(get_current_user)):
-    require_permission(current_user, "contacts.edit")
+    require_permission(current_user, "contacts.work")
     await database.execute(
         "UPDATE contacts_schema.companies SET deleted_at = now() WHERE company_id = :cid AND deleted_at IS NULL",
         {"cid": company_id},
@@ -277,7 +277,7 @@ async def check_contact_duplicates(
 
 @app.post("/api/contacts", status_code=201)
 async def create_contact(body: ContactCreate, current_user: CurrentUser = Depends(get_current_user)):
-    require_permission(current_user, "contacts.edit")
+    require_permission(current_user, "contacts.work")
     contact_id = str(uuid.uuid4())
     consent_date = datetime.now(timezone.utc) if body.pdn_consent else None
     await database.execute(
@@ -329,7 +329,7 @@ async def get_contact(contact_id: str, current_user: CurrentUser = Depends(get_c
 
 @app.patch("/api/contacts/{contact_id}")
 async def update_contact(contact_id: str, body: ContactCreate, current_user: CurrentUser = Depends(get_current_user)):
-    require_permission(current_user, "contacts.edit")
+    require_permission(current_user, "contacts.work")
     consent_date = datetime.now(timezone.utc) if body.pdn_consent else None
     await database.execute(
         """UPDATE contacts_schema.contacts
@@ -351,7 +351,7 @@ async def update_contact(contact_id: str, body: ContactCreate, current_user: Cur
 @app.post("/api/contacts/{contact_id}/anonymize")
 async def anonymize_contact(contact_id: str, current_user: CurrentUser = Depends(get_current_user)):
     """Обезличивание персональных данных клиента по 152-ФЗ без удаления связей со сделками."""
-    require_permission(current_user, "contacts.edit")
+    require_permission(current_user, "contacts.work")
     await database.execute(
         """UPDATE contacts_schema.contacts
            SET first_name = 'Удалён по запросу',
@@ -383,7 +383,7 @@ async def anonymize_contact(contact_id: str, current_user: CurrentUser = Depends
 
 @app.delete("/api/contacts/{contact_id}")
 async def delete_contact(contact_id: str, current_user: CurrentUser = Depends(get_current_user)):
-    require_permission(current_user, "contacts.edit")
+    require_permission(current_user, "contacts.work")
     await database.execute(
         "UPDATE contacts_schema.contacts SET deleted_at = now() WHERE contact_id = :cid AND deleted_at IS NULL",
         {"cid": contact_id},

@@ -28,7 +28,7 @@ export function AssignmentFields({ roles, departments, value, onChange }) {
 
 export default function UserAssignments({ user, roles, departments, onClose, onSaved }) {
   const [value, setValue] = useState(() => ({
-    role_ids: user.role_ids ?? (user.roles || []).map((role) => role.role_id),
+    role_ids: user.direct_role_ids ?? user.role_ids ?? (user.roles || []).map((role) => role.role_id),
     department_ids: user.department_ids ?? (user.departments || []).map((department) => department.department_id),
   }));
   const { pending, error, submit } = useSubmit();

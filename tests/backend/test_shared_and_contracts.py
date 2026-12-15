@@ -15,7 +15,9 @@ from microservices.shared.config import load_config
 from microservices.shared.db import split_sql_statements
 from microservices.shared.domain_logic import (
     DepartmentNode,
+    compute_department_scopes,
     compute_midpoint_sort_order,
+    expand_permissions,
     merge_permissions,
     rebalance_sort_orders,
     resolve_hierarchy_successor,
@@ -135,7 +137,7 @@ def test_tasks_list_query_does_not_bind_uid_globally():
     tasks_main = (BACKEND_DIR / "microservices" / "tasks_service" / "main.py").read_text(encoding="utf-8")
     list_tasks_block = tasks_main.split("async def list_tasks(")[1].split("@app.")[0]
     assert 'params: Dict[str, Any] = {"limit": limit, "offset": offset}' in list_tasks_block
-    assert 'Literal["my", "created", "role", "all"]' in list_tasks_block
+    assert 'Literal["my", "created", "role", "department", "subdepartments", "all"]' in list_tasks_block
 
 
 def test_chat_ws_normalization_handles_uuid_datetime_and_json_strings():
@@ -143,7 +145,30 @@ def test_chat_ws_normalization_handles_uuid_datetime_and_json_strings():
     assert "serialize_chat_message" in chat_main
     assert "serialize_notification" in chat_main
     assert "json.loads(json.dumps(message, default=str))" in chat_main
-    # Проверяем, что пресет Руководитель отдела включает deals.edit и deals.edit_all
     auth_main = (BACKEND_DIR / "microservices" / "auth_service" / "main.py").read_text(encoding="utf-8")
-    assert '"deals.edit": True' in auth_main
-    assert '"deals.edit_all": True' in auth_main
+    assert '"Полный доступ"' in auth_main
+    assert '"tasks.work_department": True' in auth_main
+    assert '"deals.work_department": True' in auth_main
+
+
+def test_expand_permissions_and_department_scopes():
+    expanded = expand_permissions({"tasks.work_department": True, "pipelines.work": True})
+    assert expanded["tasks.work_own"] is True
+    assert expanded["tasks.view_department"] is True
+    assert expanded["pipelines.view"] is True
+    assert expanded.get("tasks.view_all") is not True
+
+    legacy = expand_permissions({"deals.edit": True, "contacts.edit": True})
+    assert legacy["deals.work_own"] is True
+    assert legacy["contacts.work"] is True
+    assert legacy["contacts.view"] is True
+
+    nodes = [
+        DepartmentNode(department_id="sales", parent_id=None, head_user_id="head_sales"),
+        DepartmentNode(department_id="b2b", parent_id="sales", head_user_id="head_b2b"),
+        DepartmentNode(department_id="sub_b2b", parent_id="b2b", head_user_id=None),
+        DepartmentNode(department_id="legal", parent_id=None, head_user_id="head_legal"),
+    ]
+    own, subs = compute_department_scopes(["sales"], nodes, user_id="head_sales")
+    assert own == {"sales"}
+    assert subs == {"b2b", "sub_b2b"}

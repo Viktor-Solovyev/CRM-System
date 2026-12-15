@@ -1,12 +1,16 @@
 import { api, can } from "../../api/client";
 
 export function canCreateDeal(user) {
-  return can(user, "deals.edit") || can(user, "deals.edit_all");
+  return can(user, "deals.work_own");
 }
 
-export function canEditDeal(user, deal) {
-  return Boolean(deal && (can(user, "deals.edit_all")
-    || (can(user, "deals.edit") && user.user_id === deal.owner_id)));
+export function canEditDeal(user, deal, scope = null) {
+  if (!deal) return false;
+  if (can(user, "deals.work_all")) return true;
+  if (can(user, "deals.work_own") && user.user_id === deal.owner_id) return true;
+  if (can(user, "deals.work_department") && scope?.own_department_user_ids?.includes(deal.owner_id)) return true;
+  if (can(user, "deals.work_subdepartments") && scope?.subdepartment_user_ids?.includes(deal.owner_id)) return true;
+  return false;
 }
 
 export async function moveDeal(deal, stageId) {

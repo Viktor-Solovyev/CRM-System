@@ -63,7 +63,7 @@ export default function App() {
   const [currentUser, setCurrentUser] = useState(null);
   const [booting, setBooting] = useState(() => Boolean(getToken() && !inviteToken));
   const [dealRevision, setDealRevision] = useState(0);
-  const pipelinesRequest = useApiResource(can(currentUser, "deals.view") ? "/api/pipelines" : null);
+  const pipelinesRequest = useApiResource(can(currentUser, "pipelines.view") ? "/api/pipelines" : null);
   const pipelines = pipelinesRequest.data?.items || [];
   const selectedPipelineId = query.get("pipeline") || pipelines[0]?.pipeline_id || "";
   const chatSections = messengerSections(currentUser);
@@ -143,8 +143,8 @@ export default function App() {
 
   function openNotification({ entity_type: type, entity_id: id, room_kind: kind }) {
     if (type === "room") openMessenger(kind === "group" ? "group" : "direct", id);
-    else if (type === "deal" && can(currentUser, "deals.view")) openDeal(id, "chat");
-    else if (type === "task" && can(currentUser, "tasks.view")) {
+    else if (type === "deal" && (can(currentUser, "pipelines.view") || can(currentUser, "deals.work_own") || can(currentUser, "deals.view_department"))) openDeal(id, "chat");
+    else if (type === "task") {
       navigate(`/tasks/my?task=${encodeURIComponent(id)}&tab=chat`);
     } else {
       toast("У вас нет доступа к этой карточке", "error");
@@ -214,8 +214,7 @@ export default function App() {
           {route === "companies" && <Companies currentUser={currentUser} />}
           {route === "company" && <Company tab={companyTab} departmentId={query.get("department") || ""}
             onTabChange={(tab, department) => changeQuery({ tab: tab === "structure" ? "" : tab, department }, { replace: false })}
-            onWrite={(id) => openMessenger("direct", "", id)}
-            canManage={can(currentUser, "*")} canInvite={can(currentUser, "users.invite")}
+            canManage={can(currentUser, "org.manage")} canInvite={can(currentUser, "users.invite")}
             currentUserId={currentUser.user_id}
             onCurrentUserChanged={(user) => { if (user?.user_id === currentUser.user_id) setCurrentUser(user); }} />}
           {route === "messenger" && <Messenger section={chatSection} sections={chatSections} currentUser={currentUser}

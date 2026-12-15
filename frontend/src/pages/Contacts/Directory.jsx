@@ -199,7 +199,7 @@ export default function Directory({ type, currentUser }) {
   const config = TYPES[type];
   const [q, setQuery] = useState("");
   const [dialog, setDialog] = useState(null);
-  const editable = can(currentUser, "contacts.edit");
+  const editable = can(currentUser, "contacts.work");
   const params = new URLSearchParams({ q: q.trim() });
   const collection = usePagedCollection(`${config.endpoint}?${params}`);
   const colSpan = config.columns.length + 1;

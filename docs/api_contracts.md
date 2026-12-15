@@ -26,8 +26,11 @@
 | `POST /api/auth/invites/{token}/accept` | Регистрация по приглашению и выдача JWT |
 | `GET /api/users`, `PATCH /api/users/profile` | Список сотрудников и обновление профиля |
 | `POST /api/users/{id}/deactivate` | Деактивация, рост `token_version`, расчёт преемника и надёжная отправка `user_deactivated` через `auth_schema.outbox_events` |
-| `GET/POST/PATCH/DELETE /api/org/departments` | Дерево отделов (`parent_id`, `head_user_id`) |
-| `GET/POST/PATCH/DELETE /api/org/roles` | Авторские роли и пресеты прав |
+| `GET/PATCH /api/org/company` | Настройка директора компании (`director_user_id`) |
+| `GET /api/org/scope` | Актуальные права пользователя, отделы, дочерние отделы и списки их сотрудников |
+| `GET/POST/PATCH/DELETE /api/org/departments` | Дерево отделов и команд (`unit_type`, `description`, `parent_id`, `head_user_id`, `member_ids`, `transfer_mode`) |
+| `GET/POST/PATCH/DELETE /api/org/roles` | Авторские роли, матрица прав и привязка `user_ids` / `department_ids` |
+| `PUT /api/org/roles/{id}/assignments` | Привязка сотрудников и отделов к роли в матрице прав |
 | `PUT /api/org/users/{id}/assignments` | Назначение отделов и ролей сотруднику |
 
 **Пример ответа `POST /api/users/{id}/deactivate`:**
@@ -57,7 +60,7 @@
 
 | Метод и путь | Назначение |
 | :--- | :--- |
-| `GET/POST /api/pipelines` | Воронки и стадии (`initial`, `normal`, `won`, `lost`) |
+| `GET/POST/DELETE /api/pipelines` | Воронки (`DELETE /api/pipelines/{id}` для недефолтной без активных сделок) и стадии (`initial`, `normal`, `won`, `lost`) |
 | `POST /api/pipelines/{id}/stages` | Добавление промежуточной стадии перед терминальными |
 | `PATCH /api/pipelines/{id}/stages/{stage_id}` | Переименование или изменение цвета стадии (`{"name": "...", "color": "#..."}`) |
 | `PUT /api/pipelines/{id}/stages/reorder` | Изменение порядка стадий (`{"stage_ids": [...]}`; `initial` — первая, `won`/`lost` — в конце) |

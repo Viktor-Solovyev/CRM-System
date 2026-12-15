@@ -13,16 +13,46 @@ export default function TaskForm({ linkedDeal, currentUser, onCreated, onCancel 
   });
   const usersRequest = useApiResource("/api/users");
   const rolesRequest = useApiResource("/api/org/roles");
-  const boardsRequest = useApiResource("/api/boards");
-  const canLinkDeal = can(currentUser, "deals.view");
+  const orgScopeRequest = useApiResource("/api/org/scope");
+  const canSeeBoards = can(currentUser, "boards.view");
+  const boardsRequest = useApiResource(canSeeBoards ? "/api/boards" : null);
+  const canLinkDeal = can(currentUser, "pipelines.view") || can(currentUser, "deals.work_own") || can(currentUser, "deals.view_department");
   const dealsRequest = useApiResource(!linkedDeal && canLinkDeal ? "/api/deals?status=open" : null);
   const { pending, error, submit } = useSubmit();
   const set = (name, value) => setDraft((current) => ({ ...current, [name]: value }));
   const setAssignee = (assignee_user_id, assignee_role_id) => setDraft((current) => ({ ...current, assignee_user_id, assignee_role_id }));
-  const options = (request, id, name) => request.data?.items?.map((item) => (
+  const canAssignAny = can(currentUser, "tasks.assign_other_departments");
+  const canSubdepts = can(currentUser, "tasks.view_subdepartments") || can(currentUser, "tasks.work_subdepartments");
+  const orgScope = orgScopeRequest.data;
+  const allowedAssigneeIds = orgScope
+    ? new Set([
+      currentUser.user_id,
+      ...(orgScope.own_department_user_ids || []),
+      ...(canSubdepts ? (orgScope.subdepartment_user_ids || []) : []),
+    ])
+    : null;
+  const allowedDeptIds = orgScope
+    ? new Set([
+      ...(orgScope.own_department_ids || []),
+      ...(canSubdepts ? (orgScope.subdepartment_ids || []) : []),
+    ])
+    : null;
+  const allActiveUsers = usersRequest.data?.items?.filter((user) => user.is_active !== false) || [];
+  const users = !canAssignAny && allowedAssigneeIds
+    ? allActiveUsers.filter((user) => allowedAssigneeIds.has(user.user_id))
+    : allActiveUsers;
+  const availableRoles = (rolesRequest.data?.items || []).filter((role) => (
+    canAssignAny || currentUser.role_ids?.includes(role.role_id)
+  ));
+  const availableBoards = (boardsRequest.data?.items || []).filter((board) => (
+    canAssignAny
+    || !allowedDeptIds
+    || board.scope_type !== "department"
+    || allowedDeptIds.has(board.department_id)
+  ));
+  const options = (items, id, name) => items.map((item) => (
     <option key={item[id]} value={item[id]}>{item[name]}</option>
   ));
-  const users = usersRequest.data?.items?.filter((user) => user.is_active !== false) || [];
 
   return (
     <form className="form-stack" onSubmit={(event) => {
@@ -66,26 +96,31 @@ export default function TaskForm({ linkedDeal, currentUser, onCreated, onCancel 
           Роль исполнителя
           <select className="select" value={draft.assignee_role_id} onChange={(event) => setAssignee("", event.target.value)}>
             <option value="">Не выбрана</option>
-            {options(rolesRequest, "role_id", "name")}
+            {options(availableRoles, "role_id", "name")}
           </select>
         </label>
       </div>
+      {!canAssignAny && (
+        <p className="muted">Назначение задач ограничено вашим отделом (без права постановки другим отделам).</p>
+      )}
       <div className="field-pair">
         {(linkedDeal || canLinkDeal) && <label className="field">
           Сделка
           <select className="select" value={draft.deal_id} disabled={Boolean(linkedDeal)} onChange={(event) => set("deal_id", event.target.value)}>
             {linkedDeal
               ? <option value={linkedDeal.deal_id}>{linkedDeal.title}</option>
-              : <><option value="">Без сделки</option>{options(dealsRequest, "deal_id", "title")}</>}
+              : <><option value="">Без сделки</option>{options(dealsRequest.data?.items || [], "deal_id", "title")}</>}
           </select>
         </label>}
-        <label className="field">
-          Общая доска
-          <select className="select" value={draft.board_id} onChange={(event) => set("board_id", event.target.value)}>
-            <option value="">Личная / без доски</option>
-            {options(boardsRequest, "board_id", "name")}
-          </select>
-        </label>
+        {canSeeBoards && (
+          <label className="field">
+            Общая доска
+            <select className="select" value={draft.board_id} onChange={(event) => set("board_id", event.target.value)}>
+              <option value="">Личная / без доски</option>
+              {options(availableBoards, "board_id", "name")}
+            </select>
+          </label>
+        )}
       </div>
       <div className="field-pair">
         <label className="field">

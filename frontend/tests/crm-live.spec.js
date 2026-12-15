@@ -303,10 +303,10 @@ test("сценарий защиты на реальном API с Kafka и WebSoc
     });
 
     await test.step("Личный диалог, непрочитанные и приватный групповой чат", async () => {
-      await first.goto("/company?tab=employees");
-      await first.getByRole("row").filter({ hasText: colleagueEmail }).getByRole("button", { name: "Написать", exact: true }).click();
+      await first.goto("/messenger/direct");
+      await first.getByRole("button", { name: "Новый диалог", exact: true }).click();
       const directDialog = first.getByRole("dialog", { name: "Новый диалог" });
-      await expect(directDialog.getByRole("combobox", { name: "Собеседник" })).toHaveValue(secondUser.user_id);
+      await directDialog.getByRole("combobox", { name: "Собеседник" }).selectOption(secondUser.user_id);
       const roomPath = "/api/chats/messenger";
       const fromPage = first.waitForResponse((response) => new URL(response.url()).pathname === roomPath
         && response.request().method() === "POST");
