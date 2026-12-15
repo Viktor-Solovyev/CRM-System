@@ -3,6 +3,7 @@ import { api, can } from "../../api/client";
 import EntityChat from "../../components/EntityChat/EntityChat";
 import ConfirmAction from "../../components/Modal/ConfirmAction";
 import Modal from "../../components/Modal/Modal";
+import { EmployeeLink } from "../Profile/EmployeeCard";
 import { useApiResource } from "../../hooks/useApiResource";
 import { useSubmit } from "../../hooks/useSubmit";
 import { deadlineFromDate, formatDay, isOverdue, localDateInput } from "../../utils/format";
@@ -84,7 +85,7 @@ export default function TaskDetails({ task: initialTask, users = [], currentUser
   });
 
   return (
-    <Modal title={task.title} width={600} onClose={() => { if (!pending) onClose(); }}>
+    <Modal title={task.title} onClose={() => { if (!pending) onClose(); }}>
       <div className="form-stack">
         <div className="tabs-row">
           <button className={`tab-pill ${tab === "details" ? "active" : ""}`} aria-pressed={tab === "details"} onClick={() => setTab("details")}>Карточка</button>
@@ -123,7 +124,7 @@ export default function TaskDetails({ task: initialTask, users = [], currentUser
           <dl className="record-details">
             <dt>Статус</dt><dd>{TASK_STATUS_LABELS[task.status] || task.status}</dd>
             <dt>Приоритет</dt><dd>{task.priority || "—"}</dd>
-            <dt>Исполнитель</dt><dd>{users.find((user) => user.user_id === assignee)?.full_name || (assignee ? "Сотрудник" : "Не назначен")}</dd>
+            <dt>Исполнитель</dt><dd>{assignee ? <EmployeeLink user={users.find((user) => user.user_id === assignee) || { user_id: assignee }} variant="name" /> : "Не назначен"}</dd>
             {task.assignee_role_id && <div className="detail-field"><dt>Роль</dt><dd>{role?.name || "Назначена на роль"}</dd></div>}
             {task.deal_id && <div className="detail-field">
               <dt>Сделка</dt>

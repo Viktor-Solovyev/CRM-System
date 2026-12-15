@@ -27,6 +27,7 @@ export default function KanbanBoard({
           <section
             key={col.id}
             className={`kanban-col ${overColId === col.id ? "drag-over" : ""}`}
+            style={col.color ? { "--stage-color": col.color } : undefined}
             onDragOver={(e) => {
               if (!draggedItem || !onMove) return;
               e.preventDefault();
@@ -45,7 +46,7 @@ export default function KanbanBoard({
             <header className="kanban-col-head">
               <div className="kanban-col-title-row">
                 <div className="kanban-col-title">
-                  {col.color && <span className="stage-dot" style={{ background: col.color }} />}
+                  {col.color && <span className="stage-dot" />}
                   <span>{col.name}</span>
                 </div>
                 <span className="badge">{colItems.length}</span>

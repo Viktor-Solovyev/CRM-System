@@ -34,7 +34,7 @@ function DuplicatePreview({ endpoint, id, label, fields, onClose }) {
   const request = useApiResource(`${endpoint}/${id}`);
   const record = request.data;
   return (
-    <Modal title={record ? label(record) : "Найденная карточка"} onClose={onClose}>
+    <Modal title={record ? label(record) : "Найденная карточка"} compact onClose={onClose}>
       {record ? (
         <dl className="record-details">
           {fields.map(([key, name, format]) => (

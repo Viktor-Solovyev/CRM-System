@@ -97,13 +97,44 @@
   font-size: 12px;
 }
 
+.org-structure { position: relative; }
+
+.org-zoom {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
+}
+
+.org-zoom-value { padding-inline: 6px; min-width: 50px; font-variant-numeric: tabular-nums; }
+
 .org-canvas {
   --org-pan-x: clamp(64px, 12vw, 160px);
   --org-pan-y: clamp(56px, 9vh, 96px);
+  --org-board-bg: #22282b;
+  --org-grid: #495358;
+  --org-connector: #748084;
+  --org-header-tint: 20%;
   position: relative;
   height: clamp(320px, 62vh, 660px);
   overflow: auto;
+  overflow-anchor: none;
   cursor: grab;
+}
+
+body.light-theme .org-canvas {
+  --org-board-bg: #e8ebe5;
+  --org-grid: #bdc5ba;
+  --org-connector: #8b968f;
+  --org-header-tint: 15%;
 }
 
 .org-board {
@@ -111,9 +142,9 @@
   min-width: calc(100% + 2 * var(--org-pan-x));
   min-height: calc(100% + 2 * var(--org-pan-y));
   padding: var(--org-pan-y) var(--org-pan-x);
-  background-color: var(--bg);
-  background-image: radial-gradient(var(--line) 0.7px, transparent 0.7px);
-  background-size: 16px 16px;
+  background-color: var(--org-board-bg);
+  background-image: radial-gradient(var(--org-grid) 0.65px, transparent 1px);
+  background-size: 20px 20px;
 }
 
 .org-canvas.is-panning,
@@ -145,7 +176,7 @@
   top: 0;
   left: 50%;
   height: 20px;
-  border-left: 1px solid var(--line-strong);
+  border-left: 1px solid var(--org-connector);
 }
 
 .org-branch { position: relative; padding: 20px 10px 0; }
@@ -157,11 +188,11 @@
   top: 0;
   width: 50%;
   height: 20px;
-  border-top: 1px solid var(--line-strong);
+  border-top: 1px solid var(--org-connector);
 }
 
 .org-branch::before { right: 50%; }
-.org-branch::after { left: 50%; border-left: 1px solid var(--line-strong); }
+.org-branch::after { left: 50%; border-left: 1px solid var(--org-connector); }
 .org-branch:first-child::before,
 .org-branch:last-child::after { border-top-color: transparent; }
 
@@ -197,22 +228,26 @@
 }
 
 .org-team-badge {
+  background: var(--surface);
+  color: var(--org-tone);
   font-size: 10px;
   padding: 2px 6px;
 }
 
 .org-card {
+  --org-tone: var(--info);
   width: 220px;
   max-width: 100%;
   overflow: hidden;
-  border: 1px solid var(--line-strong);
+  border: 1px solid color-mix(in srgb, var(--org-tone) 22%, var(--line-strong));
   border-radius: var(--r-lg);
   background: var(--surface);
+  box-shadow: var(--shadow-sm);
   cursor: default;
 }
 
-.org-card-root { border-color: var(--accent); }
-.org-card-root .org-card-head { background: var(--accent-soft); color: var(--accent-text); }
+.org-card-root { --org-tone: var(--accent-text); }
+.org-card-team { --org-tone: var(--violet); }
 
 .org-card-head {
   display: flex;
@@ -221,36 +256,39 @@
   min-height: 44px;
   padding: 7px 10px 7px 12px;
   border-bottom: 1px solid var(--line);
-  background: var(--surface-2);
+  background: color-mix(in srgb, var(--org-tone) var(--org-header-tint), var(--surface));
+  box-shadow: inset 3px 0 var(--org-tone);
 }
 
 .org-card-head h2 { flex: 1; font-size: 14px; overflow-wrap: anywhere; }
-.org-card-head > .icon { color: var(--accent-text); }
+.org-card-head > .icon { color: var(--org-tone); }
 .org-card-lead { display: flex; align-items: center; gap: 8px; min-height: 56px; padding: 8px 12px; }
 .org-card-lead > div > :is(span, strong) { display: block; overflow-wrap: anywhere; }
 .org-card-lead .muted { font-size: 11px; line-height: 16px; }
 .org-card-lead strong { font-size: 13px; }
+
+.org-card-footer { display: flex; align-items: center; border-top: 1px solid var(--line); }
 
 .org-card-members {
   display: flex;
   align-items: center;
   gap: 8px;
   width: 100%;
+  min-width: 0;
   min-height: 42px;
   padding: 8px 12px;
-  color: var(--accent-text);
+  color: var(--org-tone);
   background: none;
   border: 0;
-  border-top: 1px solid var(--line);
   text-align: left;
   font-size: 12px;
 }
 
-.org-card-members:hover { background: var(--surface-2); }
+.org-card-members:hover { background: color-mix(in srgb, var(--org-tone) 10%, var(--surface)); }
 .org-card-members > .icon { margin-left: auto; flex-shrink: 0; }
 .org-member-count { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.org-avatars { display: inline-flex; flex-shrink: 0; padding-left: 3px; }
-.org-avatars .avatar { margin-left: -3px; border: 1px solid var(--surface); }
+.org-avatars { display: inline-flex; flex-shrink: 0; gap: 2px; padding-left: 12px; }
+.org-avatars + .org-card-members { padding-left: 6px; }
 
 .org-type-grid {
   display: flex;
@@ -928,12 +966,12 @@
   .org-board { width: calc(100% + 2 * var(--org-pan-x)); }
   .org-chart { width: 100%; align-items: stretch; padding: 14px 10px; }
   .org-card { width: min(100%, 300px); }
-  .org-branches { display: block; margin-left: 8px; padding-top: 0; border-left: 1px solid var(--line-strong); }
+  .org-branches { display: block; margin-left: 8px; padding-top: 0; border-left: 1px solid var(--org-connector); }
   .org-branches::before,
   .org-branch::after { display: none; }
   .org-branch { align-items: stretch; padding: 10px 0 0 9px; }
   .org-branch::before { top: 28px; left: 0; width: 9px; height: 0; }
-  .org-branch:first-child::before { border-top-color: var(--line-strong); }
+  .org-branch:first-child::before { border-top-color: var(--org-connector); }
   .company-person-actions { min-width: 132px; }
   .company-modal-person { flex-direction: column; align-items: stretch; }
   .perm-sticky-col { width: 210px; min-width: 210px; }

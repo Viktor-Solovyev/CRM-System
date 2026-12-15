@@ -12,6 +12,7 @@ export default function Auth({ inviteToken, onLoginSuccess }) {
   const [fullNameDraft, setFullNameDraft] = useState(null);
   const inviteRequest = useApiResource(inviteToken ? `/api/auth/invites/${encodeURIComponent(inviteToken)}` : null);
   const inviteInfo = inviteRequest.data;
+  const needsEmail = inviteInfo && !inviteInfo.email;
   const fullName = fullNameDraft ?? inviteInfo?.full_name ?? "";
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -47,7 +48,7 @@ export default function Auth({ inviteToken, onLoginSuccess }) {
     try {
       const data = await api(`/api/auth/invites/${encodeURIComponent(inviteToken)}/accept`, {
         method: "POST",
-        body: { full_name: fullName.trim(), password },
+        body: { full_name: fullName.trim(), password, ...(needsEmail ? { email: email.trim() } : {}) },
       });
       setToken(data.access_token);
       toast("Учётная запись активирована");
@@ -72,7 +73,7 @@ export default function Auth({ inviteToken, onLoginSuccess }) {
           <p className="auth-subtitle">
             {inviteToken
               ? inviteInfo
-                ? `Активация доступа для ${inviteInfo.email}`
+                ? needsEmail ? "Создайте учётную запись сотрудника" : `Активация доступа для ${inviteInfo.email}`
                 : "Проверяем ссылку-приглашение..."
               : "Авторизация только для сотрудников компании"}
           </p>
@@ -90,6 +91,11 @@ export default function Auth({ inviteToken, onLoginSuccess }) {
                   required
                 />
               </label>
+              {needsEmail && <label className="field">
+                Рабочий Email
+                <input type="email" className="input" maxLength={255} value={email}
+                  onChange={(e) => setEmail(e.target.value)} required />
+              </label>}
               <label className="field">
                 Придумайте пароль (мин. 8 символов)
                 <input
@@ -108,9 +114,10 @@ export default function Auth({ inviteToken, onLoginSuccess }) {
           ) : (
             <form className="auth-form" onSubmit={handleLogin}>
               <label className="field">
-                Рабочий Email
+                Логин или email
                 <input
-                  type="email"
+                  type="text"
+                  autoComplete="username"
                   className="input"
                   placeholder="name@company.local"
                   value={email}

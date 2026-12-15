@@ -17,6 +17,7 @@ import DealsBoard from "./pages/Deals/DealsBoard";
 import Messenger from "./pages/Messenger/Messenger";
 import { messengerSections } from "./pages/Messenger/sections";
 import Profile from "./pages/Profile/Profile";
+import { EmployeeCardProvider } from "./pages/Profile/EmployeeCard";
 import Tasks from "./pages/Tasks/Tasks";
 import { toast } from "./utils/toast";
 import "./App.css";
@@ -162,6 +163,7 @@ export default function App() {
   }
 
   return (
+    <EmployeeCardProvider>
     <div className="app-shell">
       <Sidebar
         collapsed={collapsed}
@@ -171,8 +173,6 @@ export default function App() {
         pipelines={pipelines}
         selectedPipelineId={selectedPipelineId}
         onSelectPipeline={(id) => navigate(`/deals?pipeline=${encodeURIComponent(id)}`)}
-        messengerSection={chatSection.id}
-        onSelectMessenger={openMessenger}
         currentUser={currentUser}
       />
       <div className="app-main">
@@ -225,7 +225,7 @@ export default function App() {
               else navigate(`/tasks/my?task=${encodeURIComponent(id)}&tab=details`, { state: { fromMessenger: true } });
             }} />}
           {route === "profile" && (
-            <Profile currentUser={currentUser} onUserUpdated={setCurrentUser} theme={theme} onToggleTheme={toggleTheme} onLogout={handleLogout} />
+            <Profile key={currentUser.user_id} onUserUpdated={setCurrentUser} theme={theme} onToggleTheme={toggleTheme} onLogout={handleLogout} />
           )}
         </main>
       </div>
@@ -236,5 +236,6 @@ export default function App() {
         onChanged={() => setDealRevision((value) => value + 1)} />}
       <Toaster />
     </div>
+    </EmployeeCardProvider>
   );
 }

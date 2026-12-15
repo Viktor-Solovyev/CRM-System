@@ -1,4 +1,3 @@
-.messenger-page { max-width: 1360px; }
 .messenger-page .page-head { margin-bottom: 16px; }
 
 .messenger-layout {
@@ -72,6 +71,7 @@
 .messenger-list > .notice { margin: 6px; }
 
 .messenger-dialog {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 9px;
@@ -84,6 +84,20 @@
   color: var(--text);
   text-align: left;
 }
+
+.messenger-dialog-open {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
+}
+
+.messenger-dialog-open::after { content: ""; position: absolute; inset: 0; border-radius: inherit; }
+.messenger-dialog-open:focus-visible::after { outline: 2px solid var(--accent); }
+.messenger-dialog .employee-link { position: relative; z-index: 1; }
 
 .messenger-dialog:hover { background: var(--surface-2); }
 .messenger-dialog.active { background: var(--accent-soft); border-color: var(--line); }
@@ -101,7 +115,7 @@
 .messenger-dialog-text { display: grid; flex: 1; min-width: 0; gap: 2px; }
 .messenger-dialog-text :is(strong, span) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .messenger-dialog-text strong { font-size: 13px; }
-.messenger-dialog-text span,
+.messenger-dialog-open > span,
 .messenger-dialog-meta time { color: var(--text-2); font-size: 11px; }
 .messenger-dialog-meta { display: grid; justify-items: end; flex-shrink: 0; gap: 3px; }
 

@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api } from "../../api/client";
 import { useApiResource } from "../../hooks/useApiResource";
+import { EmployeeLink } from "../../pages/Profile/EmployeeCard";
 import { useSubmit } from "../../hooks/useSubmit";
 import { useWebSocket } from "../../hooks/useWebSocket";
 import { formatDateTime, httpLink } from "../../utils/format";
@@ -134,7 +135,7 @@ export default function EntityChat({ entityType, entityId, currentUserId, member
         {messages.map((message) => (
           <div key={message.message_id} className={`panel chat-message ${message.author_id === currentUserId ? "chat-message-own" : ""}`}>
             <div>
-              <strong>{message.author_name}</strong>{" "}
+              <strong><EmployeeLink user={{ user_id: message.author_id, full_name: message.author_name }} variant="name" /></strong>{" "}
               <span className="muted">{formatDateTime(message.created_at)}</span>
             </div>
             <p><ChatBody body={message.body} /></p>

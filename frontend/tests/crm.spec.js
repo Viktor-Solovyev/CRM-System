@@ -6,7 +6,9 @@ test("приглашение сотрудника и сохранение все
   await fixture.setup(page);
   await page.goto("/company");
   await page.getByRole("button", { name: "Пригласить сотрудника", exact: true }).click();
-  await page.getByRole("textbox", { name: "Email сотрудника" }).fill("new@demo.example");
+  await page.getByText("Настройки ссылки", { exact: true }).click();
+  await page.getByRole("textbox", { name: "Закрепить email" }).fill("new@demo.example");
+  await page.getByRole("button", { name: "Выбрать отделы и роли", exact: true }).click();
   await page.getByRole("checkbox", { name: "Менеджер", exact: true }).check();
   await page.getByRole("checkbox", { name: "Юрист", exact: true }).check();
   await page.getByRole("checkbox", { name: "Продажи", exact: true }).check();
@@ -41,6 +43,59 @@ test("приглашение сотрудника и сохранение все
   } finally {
     await context.close();
   }
+});
+
+test("приглашения по почте и SMS, активация SMS-приглашения с email для входа", async ({ page, browser, baseURL }) => {
+  const fixture = crmFixture();
+  await fixture.setup(page);
+  await page.goto("/company");
+  await page.getByRole("button", { name: "Пригласить сотрудника", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Пригласить сотрудника" });
+  await dialog.getByRole("button", { name: "По почте или SMS", exact: true }).click();
+  await dialog.getByRole("textbox", { name: "Email или телефон 1", exact: true }).fill("mail@demo.example");
+  await dialog.getByRole("textbox", { name: "Email или телефон 2", exact: true }).fill("+15550101010");
+  await dialog.getByRole("button", { name: "Пригласить", exact: true }).click();
+  await expect(dialog.getByText("Письмо принято к отправке.")).toBeVisible();
+  await expect(dialog.getByText("SMS принято к отправке.")).toBeVisible();
+  expect(fixture.data.invites.get("invite-1")).toMatchObject({ channel: "email", email: "mail@demo.example" });
+  expect(fixture.data.invites.get("invite-2")).toMatchObject({ channel: "sms", phone: "+15550101010", email: null });
+
+  const recipientContext = await browser.newContext({ baseURL });
+  try {
+    const recipient = await recipientContext.newPage();
+    await fixture.setup(recipient, null);
+    await recipient.goto(await dialog.locator('a[href$="/invite/invite-2"]').getAttribute("href"));
+    await recipient.getByRole("textbox", { name: "Рабочий Email" }).fill("sms@demo.example");
+    await recipient.getByLabel("ФИО", { exact: true }).fill("Новый сотрудник");
+    await recipient.getByLabel(/Придумайте пароль/).fill("DemoExamplePass-2026");
+    await recipient.getByRole("button", { name: "Активировать аккаунт" }).click();
+    await expect(recipient).toHaveURL(/\/deals$/);
+    expect(fixture.data.users.at(-1).email).toBe("sms@demo.example");
+  } finally {
+    await recipientContext.close();
+  }
+});
+
+test("ссылка без адреса и ручная регистрация сотрудника", async ({ page }) => {
+  const fixture = crmFixture();
+  await fixture.setup(page);
+  await page.goto("/company?tab=employees");
+  await page.getByRole("button", { name: "Пригласить сотрудника", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Пригласить сотрудника" });
+  await dialog.getByRole("button", { name: "Создать ссылку", exact: true }).click();
+  await expect(dialog.getByRole("button", { name: "Скопировать ссылку" })).toBeVisible();
+  expect(fixture.data.invites.get("invite-1")).toMatchObject({ channel: "link", email: null });
+
+  await dialog.getByRole("navigation").getByRole("button", { name: "Зарегистрировать", exact: true }).click();
+  await dialog.getByRole("textbox", { name: "Рабочий email", exact: true }).fill("created@demo.example");
+  await dialog.getByRole("textbox", { name: "Имя", exact: true }).fill("Анна");
+  await dialog.getByRole("textbox", { name: "Фамилия", exact: true }).fill("Соколова");
+  await dialog.getByLabel("Пароль для входа").fill("ManualExamplePass-2026");
+  await dialog.getByRole("button", { name: "Выбрать отделы и роли", exact: true }).click();
+  await dialog.getByRole("checkbox", { name: "Продажи", exact: true }).check();
+  await dialog.locator("form").getByRole("button", { name: "Зарегистрировать", exact: true }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByRole("row", { name: /Анна Соколова.*created@demo.example/ })).toContainText("Продажи");
 });
 
 test("карточка задачи на доске, движение со статусом и восстановление фокуса", async ({ page }) => {
@@ -386,6 +441,115 @@ test("ошибка сохранения оставляет черновик, а 
   expect(fixture.data.requests.filter((request) => request.method === "PATCH" && request.path === "/api/deals/deal-1")).toHaveLength(2);
 });
 
+test("профиль сохраняет данные, карточка сотрудника учитывает видимость даты рождения", async ({ page }) => {
+  const fixture = crmFixture();
+  const [, employee] = fixture.data.users;
+  Object.assign(employee, { birth_date: "1995-04-08", about: "Веду корпоративные продажи", position: "Менеджер по продажам" });
+  fixture.data.overrides.push((method, url) => {
+    if (method !== "GET" || url.pathname !== "/api/chats/messenger") return null;
+    return { status: 200, json: { items: [{ chat_id: "room-1", kind: "direct", member_ids: ["admin", "staff"], unread_count: 0 }] } };
+  });
+  await fixture.setup(page);
+  await page.goto("/profile");
+  await page.getByLabel("Дата рождения", { exact: true }).fill("1990-04-08");
+  await expect(page.locator("#profile-age")).toHaveText(/\d+ (год|года|лет)/);
+  await page.getByLabel("Должность").fill("Руководитель отдела");
+  await page.getByLabel("Рабочий телефон").fill("+7 900 111-22-33");
+  await page.getByLabel("О себе").fill("Помогаю с внедрением CRM");
+  await page.getByRole("button", { name: "Сохранить", exact: true }).click();
+  await expect(page.getByText("Профиль обновлён")).toBeVisible();
+  await page.reload();
+  await expect(page.getByLabel("О себе")).toHaveValue("Помогаю с внедрением CRM");
+  await expect(page.getByLabel("Дата рождения", { exact: true })).toHaveValue("1990-04-08");
+  await page.getByRole("checkbox", { name: "Показывать дату рождения и возраст коллегам" }).check();
+  await page.getByRole("button", { name: "Сохранить", exact: true }).click();
+  await expect(page.getByText("Профиль обновлён")).toBeVisible();
+
+  await page.goto("/company?tab=employees");
+  const employeeRow = page.getByRole("row").filter({ hasText: "staff@demo.example" });
+  const employeeLinks = employeeRow.getByRole("button", { name: "Профиль · Демо Менеджер" });
+  await employeeLinks.first().click();
+  const employeeCard = page.getByRole("dialog", { name: "Профиль · Демо Менеджер" });
+  await expect(employeeCard.getByText("Веду корпоративные продажи")).toBeVisible();
+  await expect(employeeCard.getByText("Дата рождения")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await employeeLinks.last().click();
+  await expect(employeeCard.getByText("Менеджер по продажам")).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  await page.goto("/deals");
+  await page.getByRole("button", { name: "Профиль · Демо Администратор" }).click();
+  const ownCard = page.getByRole("dialog", { name: "Профиль · Демо Администратор" });
+  await expect(ownCard.getByText(/8 апреля 1990/)).toBeVisible();
+  await expect(ownCard.getByText("+7 900 111-22-33")).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(1);
+
+  await page.goto("/messenger");
+  const dialogs = page.getByRole("list", { name: "Диалоги" });
+  await dialogs.getByRole("button", { name: "Профиль · Демо Менеджер", exact: true }).last().click();
+  await expect(employeeCard.getByText("Менеджер по продажам")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await dialogs.getByRole("button", { name: "Открыть диалог · Демо Менеджер", exact: true }).click();
+  await expect(page.getByRole("region", { name: "Переписка" })).toBeVisible();
+});
+
+test("формы создания используют общую ширину и помещаются на телефоне", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await crmFixture().setup(page);
+  for (const [url, trigger, title] of [
+    ["/tasks/boards", "+ Новая доска", "Новая доска задач"],
+    ["/contacts", "+ Новый клиент", "Новый клиент"],
+    ["/company", "Пригласить сотрудника", "Пригласить сотрудника"],
+    ["/messenger", "Новый диалог", "Новый диалог"],
+  ]) {
+    await page.goto(url);
+    await page.getByRole("button", { name: trigger, exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: title, exact: true });
+    await expect(dialog).toBeVisible();
+    expect((await dialog.boundingBox()).width).toBe(960);
+  }
+
+  await page.setViewportSize({ width: 390, height: 520 });
+  await page.goto("/tasks/boards");
+  await page.getByRole("button", { name: "+ Новая доска", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Новая доска задач" });
+  await dialog.getByLabel("Кому доступна доска").selectOption("department");
+  const bounds = await dialog.boundingBox();
+  expect(bounds.width).toBe(370);
+  expect(bounds.height).toBeLessThanOrEqual(500);
+  await dialog.getByRole("button", { name: "Создать", exact: true }).scrollIntoViewIfNeeded();
+  await expect(dialog.getByRole("button", { name: "Создать", exact: true })).toBeInViewport();
+  await expect(dialog.getByRole("button", { name: "Закрыть", exact: true })).toBeInViewport();
+});
+
+test("вкладки заполняют рабочую область при сворачивании меню", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 950 });
+  await crmFixture().setup(page);
+  const sidebar = page.locator(".sidebar");
+  const width = (locator) => locator.evaluate((element) => element.getBoundingClientRect().width);
+
+  for (const [url, surface] of [
+    ["/deals/all", ".data-table"],
+    ["/deals", ".kanban-col"],
+    ["/messenger", ".messenger-layout"],
+  ]) {
+    await page.goto(url);
+    const content = page.locator(surface).first();
+    const openWidth = await width(sidebar);
+    const contentWidth = await width(content);
+    await page.getByRole("button", { name: "Свернуть меню" }).click();
+    await expect.poll(() => width(sidebar)).toBeLessThan(openWidth);
+    await expect.poll(() => width(content)).toBeGreaterThan(contentWidth + 20);
+    expect(await page.getByRole("main").evaluate((main) => {
+      const { paddingLeft, paddingRight } = getComputedStyle(main);
+      const available = main.clientWidth - parseFloat(paddingLeft) - parseFloat(paddingRight);
+      return Math.abs(main.querySelector(".page").getBoundingClientRect().width - available);
+    })).toBeLessThan(1);
+    await page.getByRole("button", { name: "Развернуть меню" }).click();
+    await expect.poll(() => width(content)).toBeCloseTo(contentWidth, 0);
+  }
+});
+
 test("компания и мессенджер вверху, воронки раскрываются внутри меню", async ({ page }) => {
   const fixture = crmFixture();
   const [sales, support] = fixture.data.departments;
@@ -401,10 +565,14 @@ test("компания и мессенджер вверху, воронки ра
   await expect(nav.locator(":scope > hr")).toHaveCount(1);
   const messenger = nav.getByRole("button", { name: "Мессенджер", exact: true });
   await messenger.click();
-  await expect(messenger).toHaveAttribute("aria-expanded", "true");
-  await expect(nav.getByRole("button", { name: "Личные диалоги" })).toBeVisible();
-  await messenger.click();
-  await expect(nav.getByRole("button", { name: "Личные диалоги" })).toBeHidden();
+  await expect(page).toHaveURL(/\/messenger$/);
+  await expect(messenger).toHaveAttribute("aria-current", "page");
+  await expect(messenger).not.toHaveAttribute("aria-expanded", /.+/);
+  const chatSections = /^(Личные диалоги|Групповые чаты|Чаты сделок|Чаты задач)$/;
+  await expect(nav.getByRole("button", { name: chatSections, includeHidden: true })).toHaveCount(0);
+  const messengerNav = page.getByRole("navigation", { name: "Разделы мессенджера" });
+  await expect(messengerNav.getByRole("button", { name: chatSections })).toHaveCount(4);
+  await nav.getByRole("button", { name: "Компания", exact: true }).click();
 
   const funnels = nav.getByRole("button", { name: "Воронки сделок", exact: true });
   await expect(nav.getByRole("button", { name: "Основная воронка" })).toBeHidden();
@@ -422,7 +590,8 @@ test("компания и мессенджер вверху, воронки ра
   await expect(departmentDialog.getByRole("region", { name: "Руководитель" }).getByText("staff@demo.example")).toHaveCount(1);
   await expect(departmentDialog.getByText("admin@demo.example")).toHaveCount(0);
   await expect(departmentDialog.getByRole("button", { name: "Написать", exact: true })).toHaveCount(0);
-  await departmentDialog.getByRole("button", { name: "Закрыть", exact: true }).click();
+  await departmentDialog.getByText("Закрыть", { exact: true }).click();
+  await expect(departmentDialog).toBeHidden();
 });
 
 test("схема компании перемещается за сетку, а карточки открываются по клику", async ({ page }) => {
@@ -472,6 +641,35 @@ test("схема компании перемещается за сетку, а �
   await wizard.getByRole("option", { name: /Переведены из других отделов/ }).click();
   await wizard.getByRole("button", { name: "Создать команду" }).click();
   await expect(page.getByRole("article", { name: "Проектная группа" })).toBeVisible();
+});
+
+test("масштаб схемы меняется вместе с карточками и сбрасывается до 100%", async ({ page }) => {
+  await crmFixture().setup(page);
+  await page.goto("/company");
+  const board = page.getByRole("region", { name: "Дерево отделов" });
+  const root = board.getByRole("article", { name: "Компания", exact: true });
+  const zoom = page.getByRole("group", { name: "Масштаб схемы" });
+  const increase = zoom.getByRole("button", { name: "Увеличить масштаб" });
+  const decrease = zoom.getByRole("button", { name: "Уменьшить масштаб" });
+  const initial = await root.boundingBox();
+  const viewport = await board.boundingBox();
+  const centerY = viewport.y + viewport.height / 2;
+
+  await increase.click();
+  await expect(zoom.getByRole("button", { name: /Масштаб 110%/ })).toBeVisible();
+  const enlarged = await root.boundingBox();
+  expect(enlarged.width).toBeCloseTo(initial.width * 1.1, 0);
+  expect(Math.abs(enlarged.y - (centerY + (initial.y - centerY) * 1.1))).toBeLessThan(3);
+
+  await decrease.click();
+  await decrease.click();
+  expect((await root.boundingBox()).width).toBeCloseTo(initial.width * 0.9, 0);
+  await zoom.getByRole("button", { name: /Сбросить до 100%/ }).click();
+  expect((await root.boundingBox()).width).toBe(initial.width);
+
+  for (let step = 0; step < 5; step += 1) await increase.click();
+  await expect(zoom.getByRole("button", { name: /Масштаб 150%/ })).toBeVisible();
+  await expect(increase).toBeDisabled();
 });
 
 test("чаты сделок и задач открываются в разделах мессенджера", async ({ page }) => {

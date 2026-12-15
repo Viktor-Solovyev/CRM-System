@@ -1,10 +1,11 @@
 import asyncio
 import json
 import os
+import re
 import secrets
 import uuid
 from contextlib import asynccontextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional
 
@@ -31,6 +32,8 @@ from microservices.shared.security import (
     require_permission,
     verify_password,
 )
+
+from .invite_delivery import DeliveryChannel, deliver_invite, public_invite_url
 
 SCHEMA_PATH = Path(__file__).parent / "schema.sql"
 MAX_FAILED_ATTEMPTS = 5
@@ -91,14 +94,14 @@ kafka = KafkaProducerClient(config.kafka_bootstrap_servers)
 _outbox_task: Optional[asyncio.Task] = None
 
 
-async def _load_user_context(user_id: str) -> Optional[Dict[str, Any]]:
+async def _load_user_context(user_id: str, *, include_inactive: bool = False) -> Optional[Dict[str, Any]]:
     user_row = await database.fetch_one(
         """SELECT user_id, email, full_name, avatar, is_active, token_version
            FROM auth_schema.users
            WHERE user_id = :uid""",
         {"uid": user_id},
     )
-    if not user_row or not user_row["is_active"]:
+    if not user_row or (not include_inactive and not user_row["is_active"]):
         return None
 
     dept_rows = await database.fetch_all(
@@ -354,15 +357,27 @@ class LoginRequest(BaseModel):
     password: str = Field(min_length=1, max_length=255)
 
 
-class InviteCreateRequest(BaseModel):
-    email: str = Field(min_length=3, max_length=255)
+class EmployeeAssignments(BaseModel):
+    role_ids: List[uuid.UUID] = Field(default_factory=list)
+    department_ids: List[uuid.UUID] = Field(default_factory=list)
+
+
+class InviteCreateRequest(EmployeeAssignments):
+    email: str | None = Field(default=None, max_length=255)
+    phone: str | None = Field(default=None, max_length=40)
+    channel: DeliveryChannel = "link"
     full_name: str = Field(default="", max_length=200)
-    role_ids: List[str] = Field(default_factory=list)
-    department_ids: List[str] = Field(default_factory=list)
     expires_hours: int = Field(default=72, ge=1, le=720)
 
 
 class InviteAcceptRequest(BaseModel):
+    full_name: str = Field(min_length=2, max_length=200)
+    password: str = Field(min_length=8, max_length=255)
+    email: str | None = Field(default=None, max_length=255)
+
+
+class EmployeeCreateRequest(EmployeeAssignments):
+    email: str = Field(max_length=255)
     full_name: str = Field(min_length=2, max_length=200)
     password: str = Field(min_length=8, max_length=255)
 
@@ -374,6 +389,11 @@ class CompanySettingsRequest(BaseModel):
 class ProfileUpdateRequest(BaseModel):
     full_name: Optional[str] = Field(default=None, min_length=2, max_length=200)
     avatar: Optional[str] = None
+    birth_date: date | None = None
+    position: str | None = Field(default=None, max_length=120)
+    work_phone: str | None = Field(default=None, max_length=40)
+    about: str | None = Field(default=None, max_length=1000)
+    share_birth_date: bool | None = None
 
 
 class DepartmentRequest(BaseModel):
@@ -479,48 +499,117 @@ async def auth_logout(current_user: CurrentUser = Depends(get_current_user)):
 async def list_invites(current_user: CurrentUser = Depends(get_current_user)):
     require_permission(current_user, "users.invite")
     rows = await database.fetch_all(
-        """SELECT invite_id, token, email, full_name, role_ids, department_ids, expires_at, accepted_at, created_at
+        """SELECT invite_id, token, email, delivery_channel, full_name, role_ids, department_ids, expires_at, accepted_at, created_at
            FROM auth_schema.invites
-           ORDER BY created_at DESC"""
+           WHERE :can_manage OR created_by = :creator
+           ORDER BY created_at DESC""",
+        {"can_manage": current_user.can("org.manage"), "creator": current_user.user_id},
     )
     return {"items": [dict(r) for r in rows]}
+
+
+def invite_email(value: str | None) -> str:
+    email = (value or "").strip().lower()
+    if not re.fullmatch(r"[^\s@<>,;]+@[^\s@<>,;]+", email):
+        raise HTTPException(status_code=422, detail="Укажите корректный email сотрудника")
+    return email
+
+
+def invite_phone(value: str | None) -> str:
+    phone = re.sub(r"[ ()-]", "", (value or "").strip())
+    if re.fullmatch(r"[78][0-9]{10}", phone):
+        phone = "+7" + phone[1:]
+    if not re.fullmatch(r"\+[1-9][0-9]{7,14}", phone):
+        raise HTTPException(status_code=422, detail="Укажите номер телефона в международном формате")
+    return phone
 
 
 @app.post("/api/auth/invites", status_code=201)
 async def create_invite(body: InviteCreateRequest, current_user: CurrentUser = Depends(get_current_user)):
     require_permission(current_user, "users.invite")
-    email_norm = body.email.strip().lower()
-    existing = await database.fetch_one(
-        "SELECT user_id FROM auth_schema.users WHERE LOWER(email) = :email",
-        {"email": email_norm},
-    )
-    if existing:
-        raise HTTPException(status_code=409, detail="Сотрудник с таким email уже зарегистрирован")
+    if body.role_ids or body.department_ids:
+        require_permission(current_user, "org.manage")
+    email_norm = invite_email(body.email) if body.channel == "email" or (body.channel == "link" and body.email) else None
+    recipient = invite_phone(body.phone) if body.channel == "sms" else email_norm
+    if email_norm:
+        existing = await database.fetch_one(
+            "SELECT user_id FROM auth_schema.users WHERE LOWER(email) = :email",
+            {"email": email_norm},
+        )
+        if existing:
+            raise HTTPException(status_code=409, detail="Сотрудник с таким email уже зарегистрирован")
 
     token = secrets.token_urlsafe(32)
     invite_id = str(uuid.uuid4())
     expires_at = datetime.now(timezone.utc) + timedelta(hours=body.expires_hours)
     await database.execute(
-        """INSERT INTO auth_schema.invites (invite_id, token, email, full_name, role_ids, department_ids, created_by, expires_at)
-           VALUES (:iid, :tok, :email, :name, CAST(:rids AS jsonb), CAST(:dids AS jsonb), :creator, :exp)""",
+        """INSERT INTO auth_schema.invites
+           (invite_id, token, email, delivery_channel, full_name, role_ids, department_ids, created_by, expires_at)
+           VALUES (:iid, :tok, :email, :channel, :name, CAST(:rids AS jsonb), CAST(:dids AS jsonb), :creator, :exp)""",
         {
             "iid": invite_id,
             "tok": token,
             "email": email_norm,
+            "channel": body.channel,
             "name": body.full_name.strip(),
-            "rids": json.dumps(body.role_ids),
-            "dids": json.dumps(body.department_ids),
+            "rids": json.dumps([str(value) for value in body.role_ids]),
+            "dids": json.dumps([str(value) for value in body.department_ids]),
             "creator": current_user.user_id,
             "exp": expires_at,
         },
     )
+    invite_path = f"/invite/{token}"
+    invite_url = public_invite_url(invite_path)
+    delivery_status = await deliver_invite(body.channel, recipient or "", invite_url, body.expires_hours)
     return {
         "invite_id": invite_id,
         "token": token,
-        "invite_path": f"/invite/{token}",
+        "invite_path": invite_path,
+        "invite_url": invite_url,
         "email": email_norm,
+        "channel": body.channel,
+        "delivery_status": delivery_status,
         "expires_at": expires_at.isoformat(),
     }
+
+
+async def insert_employee(
+    email: str, full_name: str, pwd_hash: str, role_ids: list, department_ids: list,
+) -> str:
+    user_id = str(uuid.uuid4())
+    created = await database.fetch_one(
+        """INSERT INTO auth_schema.users (user_id, email, full_name, password_hash)
+           VALUES (:uid, :email, :name, :pwd) ON CONFLICT (email) DO NOTHING RETURNING user_id""",
+        {"uid": user_id, "email": email, "name": full_name, "pwd": pwd_hash},
+    )
+    if not created:
+        raise HTTPException(status_code=409, detail="Сотрудник с таким email уже зарегистрирован")
+    for rid in role_ids:
+        await database.execute(
+            """INSERT INTO auth_schema.user_roles (user_id, role_id)
+               SELECT CAST(:uid AS uuid), role_id FROM auth_schema.roles WHERE role_id = :rid ON CONFLICT DO NOTHING""",
+            {"uid": user_id, "rid": rid},
+        )
+    for did in department_ids:
+        await database.execute(
+            """INSERT INTO auth_schema.user_departments (user_id, department_id)
+               SELECT CAST(:uid AS uuid), department_id FROM auth_schema.departments WHERE department_id = :did ON CONFLICT DO NOTHING""",
+            {"uid": user_id, "did": did},
+        )
+    return user_id
+
+
+@app.post("/api/users", status_code=201)
+async def create_employee(body: EmployeeCreateRequest, current_user: CurrentUser = Depends(get_current_user)):
+    require_permission(current_user, "org.manage")
+    email = invite_email(body.email)
+    full_name = body.full_name.strip()
+    if len(full_name) < 2:
+        raise HTTPException(status_code=422, detail="Укажите имя сотрудника")
+    pwd_hash = await asyncio.to_thread(hash_password, body.password, config.password_pepper)
+    async with database.transaction():
+        user_id = await insert_employee(email, full_name, pwd_hash, body.role_ids, body.department_ids)
+    return await _load_user_context(user_id)
 
 
 @app.get("/api/auth/invites/{token}")
@@ -549,30 +638,20 @@ async def accept_invite(token: str, body: InviteAcceptRequest):
     if invite["expires_at"] <= datetime.now(timezone.utc):
         raise HTTPException(status_code=410, detail="Срок действия приглашения истёк")
 
-    user_id = str(uuid.uuid4())
+    email = invite["email"] or invite_email(body.email)
     pwd_hash = await asyncio.to_thread(hash_password, body.password, config.password_pepper)
     async with database.transaction():
-        await database.execute(
-            """INSERT INTO auth_schema.users (user_id, email, full_name, password_hash)
-               VALUES (:uid, :email, :name, :pwd)""",
-            {"uid": user_id, "email": invite["email"], "name": body.full_name.strip(), "pwd": pwd_hash},
-        )
-        role_ids = invite["role_ids"] if isinstance(invite["role_ids"], list) else json.loads(invite["role_ids"])
-        dept_ids = invite["department_ids"] if isinstance(invite["department_ids"], list) else json.loads(invite["department_ids"])
-        for rid in role_ids:
-            await database.execute(
-                "INSERT INTO auth_schema.user_roles (user_id, role_id) VALUES (:uid, :rid) ON CONFLICT DO NOTHING",
-                {"uid": user_id, "rid": rid},
-            )
-        for did in dept_ids:
-            await database.execute(
-                "INSERT INTO auth_schema.user_departments (user_id, department_id) VALUES (:uid, :did) ON CONFLICT DO NOTHING",
-                {"uid": user_id, "did": did},
-            )
-        await database.execute(
-            "UPDATE auth_schema.invites SET accepted_at = now() WHERE invite_id = :iid",
+        claimed = await database.fetch_one(
+            """UPDATE auth_schema.invites SET accepted_at = now()
+               WHERE invite_id = :iid AND accepted_at IS NULL AND expires_at > now()
+               RETURNING invite_id""",
             {"iid": str(invite["invite_id"])},
         )
+        if not claimed:
+            raise HTTPException(status_code=410, detail="Приглашение уже использовано или истекло")
+        role_ids = invite["role_ids"] if isinstance(invite["role_ids"], list) else json.loads(invite["role_ids"])
+        dept_ids = invite["department_ids"] if isinstance(invite["department_ids"], list) else json.loads(invite["department_ids"])
+        user_id = await insert_employee(email, body.full_name.strip(), pwd_hash, role_ids, dept_ids)
 
     ctx = await _load_user_context(user_id)
     assert ctx is not None
@@ -616,9 +695,30 @@ async def list_users(current_user: CurrentUser = Depends(get_current_user)):
     return {"items": items}
 
 
+async def _load_employee_profile(user_id: str, *, own: bool = False) -> Dict[str, Any]:
+    user = await _load_user_context(user_id, include_inactive=not own)
+    details = await database.fetch_one(
+        """SELECT birth_date, position, work_phone, about, share_birth_date
+           FROM auth_schema.users WHERE user_id = :uid""",
+        {"uid": user_id},
+    )
+    if not user or not details:
+        raise HTTPException(status_code=404, detail="Сотрудник не найден")
+
+    profile = {field: details[field] for field in ("position", "work_phone", "about")}
+    if own or details["share_birth_date"]:
+        profile["birth_date"] = details["birth_date"]
+    if own:
+        return {**user, **profile, "share_birth_date": details["share_birth_date"]}
+    card = {field: user[field] for field in (
+        "user_id", "full_name", "email", "avatar", "is_active", "roles", "departments",
+    )}
+    return {**card, **profile}
+
+
 @app.get("/api/users/profile")
 async def get_profile(current_user: CurrentUser = Depends(get_current_user)):
-    return await _load_user_context(current_user.user_id)
+    return await _load_employee_profile(current_user.user_id, own=True)
 
 
 @app.patch("/api/users/profile")
@@ -630,18 +730,38 @@ async def update_profile(body: ProfileUpdateRequest, current_user: CurrentUser =
     updates = []
     params: Dict[str, Any] = {"uid": current_user.user_id}
     if body.full_name is not None:
+        if len(body.full_name.strip()) < 2:
+            raise HTTPException(status_code=400, detail="Укажите имя сотрудника")
         updates.append("full_name = :name")
         params["name"] = body.full_name.strip()
     if body.avatar is not None:
         updates.append("avatar = :avatar")
         params["avatar"] = body.avatar or None
+    if "birth_date" in body.model_fields_set:
+        if body.birth_date and body.birth_date > date.today():
+            raise HTTPException(status_code=400, detail="Дата рождения не может быть в будущем")
+        updates.append("birth_date = :birth_date")
+        params["birth_date"] = body.birth_date
+    for field in ("position", "work_phone", "about"):
+        value = getattr(body, field)
+        if value is not None:
+            updates.append(f"{field} = :{field}")
+            params[field] = value.strip()
+    if body.share_birth_date is not None:
+        updates.append("share_birth_date = :share_birth_date")
+        params["share_birth_date"] = body.share_birth_date
 
     if updates:
         await database.execute(
             f"UPDATE auth_schema.users SET {', '.join(updates)} WHERE user_id = :uid",
             params,
         )
-    return await _load_user_context(current_user.user_id)
+    return await _load_employee_profile(current_user.user_id, own=True)
+
+
+@app.get("/api/users/{user_id}")
+async def get_employee_card(user_id: uuid.UUID, current_user: CurrentUser = Depends(get_current_user)):
+    return await _load_employee_profile(str(user_id))
 
 
 @app.post("/api/users/{user_id}/deactivate")

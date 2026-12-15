@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../../api/client";
 import Avatar from "../../components/Avatar/Avatar";
+import { EmployeeLink } from "../Profile/EmployeeCard";
 import Icon from "../../components/Icon/Icon";
 import Modal from "../../components/Modal/Modal";
 import { useSubmit } from "../../hooks/useSubmit";
@@ -76,8 +77,7 @@ function EmployeePicker({
         <div className="org-picker-chips">
           {selectedUsers.map((user) => (
             <span className="org-chip" key={user.user_id}>
-              <Avatar name={user.full_name} src={user.avatar} size={20} />
-              <span>{user.full_name}</span>
+              <EmployeeLink user={user} size={20} />
               <button
                 type="button"
                 className="org-chip-remove"
@@ -231,10 +231,10 @@ function WizardPreview({ parentName, unitType, name, headUser, memberCount }) {
               {unitType === "team" && <span className="badge badge-accent">Команда</span>}
             </div>
             <div className="org-card-lead">
-              {headUser && <Avatar name={headUser.full_name} src={headUser.avatar} size={27} />}
+              {headUser && <EmployeeLink user={headUser} variant="avatar" size={27} />}
               <div>
                 <span className="muted">Руководитель</span>
-                <strong>{headUser?.full_name || "Не назначен"}</strong>
+                <strong>{headUser ? <EmployeeLink user={headUser} variant="name" /> : "Не назначен"}</strong>
               </div>
             </div>
             <div className="org-preview-foot muted">
@@ -295,7 +295,7 @@ export default function DepartmentWizard({ initialParentId = null, departments, 
       return;
     }
     submit(async () => {
-      await api("/api/org/departments", {
+      const department = await api("/api/org/departments", {
         method: "POST",
         body: {
           name: name.trim(),
@@ -307,7 +307,7 @@ export default function DepartmentWizard({ initialParentId = null, departments, 
           transfer_mode: transferMode,
         },
       });
-      onSaved();
+      onSaved(department);
       onClose();
       toast(unitType === "team" ? "Команда создана" : "Отдел создан");
     });
@@ -317,7 +317,6 @@ export default function DepartmentWizard({ initialParentId = null, departments, 
     return (
       <Modal
         title="Добавить в структуру"
-        width={540}
         onClose={close}
         footer={(
           <>
@@ -360,7 +359,6 @@ export default function DepartmentWizard({ initialParentId = null, departments, 
   return (
     <Modal
       title={unitType === "team" ? "Создание команды" : "Создание отдела"}
-      width={820}
       onClose={close}
     >
       <form className="form-stack org-wizard-form" onSubmit={handleFormSubmit}>

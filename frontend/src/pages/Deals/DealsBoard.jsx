@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { can } from "../../api/client";
 import DealCard from "../../components/DealCard/DealCard";
+import { EmployeeLink } from "../Profile/EmployeeCard";
 import KanbanBoard from "../../components/KanbanBoard/KanbanBoard";
 import Modal from "../../components/Modal/Modal";
 import Pagination from "../../components/Pagination/Pagination";
@@ -44,7 +45,7 @@ export default function DealsBoard({
   const change = useSubmit();
   const columns = (activePipeline?.stages || []).map((stage) => ({ ...stage, id: stage.stage_id }));
   const byColumn = Object.fromEntries(columns.map((column) => [column.id, []]));
-  const owners = Object.fromEntries(users.map((user) => [user.user_id, user.full_name]));
+  const owners = Object.fromEntries(users.map((user) => [user.user_id, user]));
   const companyNames = Object.fromEntries(companies.map((company) => [company.company_id, company.name]));
 
   for (const item of deals.items) byColumn[item.stage_id]?.push(item);
@@ -101,7 +102,7 @@ export default function DealsBoard({
             return total && ((deals.offset || deals.hasMore) ? `На странице · ${total}` : total);
           }}
           renderCard={(deal) => (
-            <DealCard deal={deal} ownerName={owners[deal.owner_id]} companyName={companyNames[deal.company_id]} onOpen={onOpenDeal} />
+            <DealCard deal={deal} owner={owners[deal.owner_id]} companyName={companyNames[deal.company_id]} onOpen={onOpenDeal} />
           )}
         />
       ) : (
@@ -118,7 +119,7 @@ export default function DealsBoard({
                   <td><span className="badge">{item.stage_name}</span></td>
                   <td className="mono">{formatMoney(item.amount, item.currency)}</td>
                   <td>{item.deadline_at ? <span className={`badge ${isOverdue(item.deadline_at, Boolean(item.closed_at)) ? "badge-danger" : ""}`}>{formatDay(item.deadline_at)}</span> : "—"}</td>
-                  <td>{owners[item.owner_id] || "—"}</td>
+                  <td>{owners[item.owner_id] ? <EmployeeLink user={owners[item.owner_id]} variant="name" /> : "—"}</td>
                 </tr>
               ))}
               {!deals.loading && deals.items.length === 0 && <tr><td colSpan={5} className="muted">Сделок пока нет</td></tr>}

@@ -19,6 +19,7 @@
   height: var(--header-h);
   padding: 0 24px 0 28px;
   border-bottom: 1px solid var(--line);
+  background: var(--header-bg);
 }
 
 .crumbs {

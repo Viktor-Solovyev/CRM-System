@@ -29,7 +29,7 @@ export function NewPipeline({ onClose, onCreated }) {
   const close = () => { if (!pending) onClose(); };
 
   return (
-    <Modal title="Новая воронка" width={620} onClose={close}>
+    <Modal title="Новая воронка" onClose={close}>
       <form className="form-stack" onSubmit={(event) => {
         event.preventDefault();
         submit(async () => {
@@ -119,7 +119,7 @@ export default function PipelineSettings({ pipeline, onClose, onChanged }) {
   });
 
   return (
-    <Modal title={`Стадии · ${pipeline.name}`} width={620} onClose={() => { if (!pending) onClose(); }}>
+    <Modal title={`Стадии · ${pipeline.name}`} onClose={() => { if (!pending) onClose(); }}>
       <div className="form-stack">
         <ul className="form-stack">
           {stages.map((item, index) => (

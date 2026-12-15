@@ -85,7 +85,26 @@ export function crmFixture() {
     if (path === "/api/auth/me") return response({ user });
     if (path === "/api/auth/logout") return response({ status: "ok" });
     if (path === "/api/chats/messenger" && method === "GET") return response({ items: [] });
+    if (path === "/api/users" && method === "POST") {
+      const user = assignments({
+        user_id: `registered-${data.users.length}`, email: body.email, full_name: body.full_name, is_active: true, permissions: permission,
+      }, body);
+      data.users.push(user);
+      return response(user, 201);
+    }
     if (path === "/api/users") return collection(data.users, q);
+    if (path === "/api/users/profile") {
+      if (method === "PATCH") Object.assign(user, body);
+      return response(user);
+    }
+    const employee = match(path, /^\/api\/users\/([^/]+)$/);
+    if (method === "GET" && employee) {
+      const record = data.users.find(({ user_id }) => user_id === employee[1]);
+      if (!record) return none();
+      const card = Object.fromEntries(["user_id", "full_name", "email", "avatar", "is_active", "roles",
+        "departments", "position", "work_phone", "about"].map((field) => [field, record[field]]));
+      return response({ ...card, ...(record.share_birth_date ? { birth_date: record.birth_date } : {}) });
+    }
     if (path === "/api/org/roles") {
       if (method === "GET") return collection(data.roles, q);
       const created = {
@@ -154,8 +173,9 @@ export function crmFixture() {
       return response(created, 201);
     }
     if (path === "/api/auth/invites" && method === "POST") {
-      data.invites.set("invite-1", body);
-      return response({ invite_path: "/invite/invite-1" }, 201);
+      const id = `invite-${data.invites.size + 1}`;
+      data.invites.set(id, { ...body, email: body.email || null });
+      return response({ invite_path: `/invite/${id}`, delivery_status: body.channel === "link" ? "link" : "sent" }, 201);
     }
     const invite = match(path, /^\/api\/auth\/invites\/([^/]+)(?:\/(accept))?$/);
     if (invite) {
@@ -163,7 +183,7 @@ export function crmFixture() {
       if (!inviteData) return none();
       if (!invite[2]) return response(inviteData);
       const newUser = assignments({
-        user_id: "invited", email: inviteData.email, full_name: body.full_name, is_active: true, permissions: permission,
+        user_id: "invited", email: inviteData.email || body.email, full_name: body.full_name, is_active: true, permissions: permission,
       }, inviteData);
       data.users.push(newUser);
       return response({ access_token: newUser.user_id, user: newUser }, 201);

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../../api/client";
-import Avatar from "../../components/Avatar/Avatar";
+import { EmployeeLink } from "../Profile/EmployeeCard";
 import CheckboxGroup from "../../components/CheckboxGroup/CheckboxGroup";
 import Icon from "../../components/Icon/Icon";
 import ConfirmAction from "../../components/Modal/ConfirmAction";
@@ -36,7 +36,7 @@ function RoleNameModal({ role, roles, initialCopyId = "", onClose, onSaved }) {
       : "Новая роль";
 
   return (
-    <Modal title={title} width={480} onClose={close}>
+    <Modal title={title} onClose={close}>
       <form className="form-stack" onSubmit={(event) => {
         event.preventDefault();
         submit(async () => {
@@ -139,7 +139,7 @@ function RoleAssignmentsModal({ role, users, departments, onClose, onSaved }) {
   const filteredDepts = departments.filter((dept) => dept.name.toLocaleLowerCase("ru").includes(term));
 
   return (
-    <Modal title={`Сотрудники и отделы · ${role.name}`} width={620} onClose={close}>
+    <Modal title={`Сотрудники и отделы · ${role.name}`} onClose={close}>
       <form className="form-stack" onSubmit={(event) => {
         event.preventDefault();
         submit(async () => {
@@ -309,9 +309,7 @@ export default function PermissionsMatrix({
                     <td key={role.role_id} className="perm-assign-cell">
                       <div className="perm-assign-wrap">
                         {assignedUsers.slice(0, 3).map((user) => (
-                          <span key={user.user_id} title={user.full_name}>
-                            <Avatar name={user.full_name} src={user.avatar} size={24} />
-                          </span>
+                          <EmployeeLink key={user.user_id} user={user} variant="avatar" size={24} />
                         ))}
                         {assignedDepts.slice(0, 2).map((dept) => (
                           <span key={dept.department_id} className="badge" title={`Отдел: ${dept.name}`}>
@@ -355,7 +353,7 @@ export default function PermissionsMatrix({
       )}
 
       {addChoiceOpen && (
-        <Modal title="Добавить роль" width={420} onClose={() => setAddChoiceOpen(false)}>
+        <Modal title="Добавить роль" onClose={() => setAddChoiceOpen(false)}>
           <div className="org-type-grid">
             <button
               type="button"

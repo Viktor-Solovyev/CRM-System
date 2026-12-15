@@ -1,0 +1,108 @@
+.invite-modal > .modal-body {
+  padding: 0;
+}
+
+.invite-layout {
+  display: grid;
+  grid-template-columns: 200px minmax(0, 1fr);
+  min-height: 380px;
+}
+
+.invite-menu {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  background: var(--surface-2);
+  border-right: 1px solid var(--line);
+  padding: 20px 12px;
+}
+
+.invite-tab {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 10px 11px;
+  color: var(--text-2);
+  text-align: left;
+  background: none;
+  border: 1px solid transparent;
+  border-radius: var(--r-md);
+}
+
+.invite-tab:hover { color: var(--text); background: var(--surface-3); }
+.invite-tab[aria-pressed="true"] { color: var(--accent-text); background: var(--accent-soft); }
+
+.invite-content {
+  display: grid;
+  align-content: start;
+  gap: 14px;
+  min-width: 0;
+  padding: 22px 24px;
+}
+
+.invite-content h2 { font-size: 20px; }
+
+.invite-card {
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  background: var(--surface-2);
+  padding: 15px 16px;
+  min-width: 0;
+}
+
+.invite-assignment { display: grid; gap: 12px; }
+
+.invite-assignment-actions,
+.invite-row-actions,
+.invite-delivery-result {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.invite-assignment-actions > .btn:first-child {
+  flex: 1 1 200px;
+  justify-content: flex-start;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  height: auto;
+  min-height: 36px;
+}
+
+.invite-link > a {
+  flex: 1 1 245px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.invite-settings summary { color: var(--accent-text); cursor: pointer; }
+.invite-settings[open] summary { margin-bottom: 12px; }
+
+.invite-recipient {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) repeat(2, minmax(0, 1fr)) auto;
+  align-items: end;
+  gap: 8px;
+}
+
+.invite-recipient .field { min-width: 0; }
+.invite-recipient > .btn-icon { margin-bottom: 1px; }
+
+@media (max-width: 680px) {
+  .invite-layout { grid-template-columns: 1fr; }
+  .invite-menu {
+    flex-direction: row;
+    flex-wrap: wrap;
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+    padding: 8px 10px;
+  }
+  .invite-tab { padding: 7px 8px; }
+  .invite-content { padding: 12px; }
+  .invite-recipient { grid-template-columns: minmax(0, 1fr) auto; }
+  .invite-recipient .field { grid-column: 1; }
+  .invite-recipient > .btn-icon { grid-column: 2; grid-row: 1; }
+}

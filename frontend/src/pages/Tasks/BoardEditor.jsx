@@ -24,7 +24,7 @@ export default function BoardEditor({ board, onClose, onSaved }) {
   const ready = users.data && (!needsDepartment || (departments.data && value.department_id));
 
   return (
-    <Modal title={board ? `Участники · ${board.name}` : "Новая доска задач"} width={550} onClose={close}>
+    <Modal title={board ? `Участники · ${board.name}` : "Новая доска задач"} onClose={close}>
       {board && !Array.isArray(board.member_ids) ? (
         <p className="notice notice-warning">Сервер пока не передаёт список участников этой доски. Изменение состава временно недоступно.</p>
       ) : (

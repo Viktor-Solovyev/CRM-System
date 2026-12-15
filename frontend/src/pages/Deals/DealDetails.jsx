@@ -6,6 +6,7 @@ import Modal from "../../components/Modal/Modal";
 import Pagination from "../../components/Pagination/Pagination";
 import RequestState from "../../components/RequestState/RequestState";
 import { useApiResource } from "../../hooks/useApiResource";
+import { EmployeeLink } from "../Profile/EmployeeCard";
 import { usePagedCollection } from "../../hooks/usePagedCollection";
 import { useSubmit } from "../../hooks/useSubmit";
 import { useWebSocket } from "../../hooks/useWebSocket";
@@ -58,11 +59,11 @@ function RelatedTasks({ deal, users, currentUser }) {
       <RequestState request={request} empty={!tasks.length ? "У сделки пока нет задач" : ""} />
       {tasks.map((item) => {
         const userId = item.taken_by_user_id || item.assignee_user_id;
-        const assignee = users.find((user) => user.user_id === userId)?.full_name;
+        const assignee = users.find((user) => user.user_id === userId);
         return (
           <div key={item.task_id} className="panel linked-task">
             <button className="link-btn row-title" onClick={() => setTask(item)}>{item.title}</button>
-            <span className="muted">{assignee || (item.assignee_role_id ? "Назначена на роль" : "—")}</span>
+            <span className="muted">{assignee ? <EmployeeLink user={assignee} variant="name" /> : (item.assignee_role_id ? "Назначена на роль" : "—")}</span>
             <span className="badge">{TASK_STATUS_LABELS[item.status] || item.status}</span>
             {item.deadline_at && <span className="muted">{formatDay(item.deadline_at)}</span>}
           </div>
@@ -121,7 +122,7 @@ export default function DealDetails({ dealId, currentUser, pipelines, onClose, o
   };
 
   return (
-    <Modal title={deal?.title || "Сделка"} width={680} onClose={() => { if (!stageChange.pending) onClose(); }}>
+    <Modal title={deal?.title || "Сделка"} onClose={() => { if (!stageChange.pending) onClose(); }}>
       {!deal ? <RequestState request={request} /> : (
         <div className="form-stack">
           <div className="tabs-row">
@@ -139,7 +140,7 @@ export default function DealDetails({ dealId, currentUser, pipelines, onClose, o
             {request.error && <RequestState request={request} />}
             <dl className="record-details">
               <dt>Стадия</dt><dd><span className="badge badge-accent">{deal.stage_name}</span></dd>
-              <dt>Ответственный</dt><dd>{users.find((user) => user.user_id === deal.owner_id)?.full_name || "—"}</dd>
+              <dt>Ответственный</dt><dd>{deal.owner_id ? <EmployeeLink user={users.find((user) => user.user_id === deal.owner_id) || { user_id: deal.owner_id }} variant="name" /> : "—"}</dd>
               <dt>Основной клиент</dt><dd>{contact.data
                 ? `${contact.data.first_name || ""} ${contact.data.last_name || ""}`.trim()
                 : primary ? (contact.loading ? "Загрузка…" : "Контакт недоступен") : "—"}</dd>

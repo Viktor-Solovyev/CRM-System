@@ -5,7 +5,7 @@
   width: var(--sidebar-w);
   height: 100vh;
   border-right: 1px solid var(--line);
-  background: var(--surface);
+  background: var(--sidebar-bg);
   transition: width 0.2s ease;
 }
 
@@ -83,8 +83,8 @@
 }
 
 .nav-item.active {
-  background: var(--surface-3);
-  color: var(--text);
+  background: var(--accent-soft);
+  color: var(--accent-text);
 }
 
 .nav-item.active::before {
@@ -99,7 +99,7 @@
 }
 
 .nav-item.active > .icon {
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .sidebar.collapsed .nav-item {

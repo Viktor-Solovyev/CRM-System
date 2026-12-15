@@ -71,7 +71,7 @@ export default function Tasks({
 
   if (mode === "new") {
     return (
-      <div className="page task-form-page">
+      <div className="page">
         <div className="page-head"><h1 className="page-title">Создать задачу</h1></div>
         <div className="panel panel-pad">
           {canCreate

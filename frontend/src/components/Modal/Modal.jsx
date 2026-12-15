@@ -4,7 +4,7 @@ import Icon from "../Icon/Icon";
 
 const FOCUSABLE = "button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex='0']";
 
-export default function Modal({ title, onClose, children, footer, width = 560, className = "" }) {
+export default function Modal({ title, onClose, children, footer, compact = false, className = "" }) {
   const titleId = useId();
   const dialogRef = useRef(null);
   const closeRef = useRef(onClose);
@@ -46,8 +46,7 @@ export default function Modal({ title, onClose, children, footer, width = 560, c
     <div className="modal-overlay" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
       <div
         ref={dialogRef}
-        className={`modal ${className}`}
-        style={{ maxWidth: width }}
+        className={`modal${compact ? " modal-compact" : ""} ${className}`}
         role="dialog"
         aria-modal="true"
         aria-labelledby={title ? titleId : undefined}

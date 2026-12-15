@@ -1,6 +1,5 @@
 import { useId, useState } from "react";
 import { can } from "../../api/client";
-import { messengerSections } from "../../pages/Messenger/sections";
 import Avatar from "../Avatar/Avatar";
 import Icon from "../Icon/Icon";
 import "./Sidebar.css";
@@ -60,14 +59,11 @@ export default function Sidebar({
   pipelines,
   selectedPipelineId,
   onSelectPipeline,
-  messengerSection,
-  onSelectMessenger,
   currentUser,
 }) {
   const canSeePipelines = can(currentUser, "pipelines.view");
   const canSeeDeals = canSeePipelines || can(currentUser, "deals.work_own") || can(currentUser, "deals.view_department") || can(currentUser, "deals.view_subdepartments") || can(currentUser, "deals.view_all");
   const canSeeContacts = can(currentUser, "contacts.view");
-  const groups = messengerSections(currentUser);
 
   return (
     <aside className={`sidebar ${collapsed ? "collapsed" : ""}`}>
@@ -90,13 +86,8 @@ export default function Sidebar({
       <nav className="sidebar-nav" aria-label="Главное меню">
         <NavItem active={currentRoute === "company"} label="Компания" icon={<Icon name="users" />}
           onClick={() => onNavigate("company")} collapsed={collapsed} />
-        <NavGroup active={currentRoute === "messenger"} label="Мессенджер" icon="chat"
-          collapsed={collapsed} onOpen={() => onSelectMessenger(messengerSection)}>
-          {groups.map(({ id, title }) => (
-            <NavItem key={id} sub active={currentRoute === "messenger" && messengerSection === id}
-              label={title} onClick={() => onSelectMessenger(id)} />
-          ))}
-        </NavGroup>
+        <NavItem active={currentRoute === "messenger"} label="Мессенджер" icon={<Icon name="chat" />}
+          onClick={() => onNavigate("messenger")} collapsed={collapsed} />
         <hr className="divider nav-divider" />
 
         <NavGroup active={currentRoute.startsWith("tasks-")} label="Задачи" icon="tasks"

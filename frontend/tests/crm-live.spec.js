@@ -35,7 +35,9 @@ function waitForRoom(frames, room) {
 
 async function invite(admin, employee, { name, email, department, role, password }) {
   await admin.getByRole("button", { name: "Пригласить сотрудника", exact: true }).click();
-  await admin.getByRole("textbox", { name: "Email сотрудника" }).fill(email);
+  await admin.getByText("Настройки ссылки", { exact: true }).click();
+  await admin.getByRole("textbox", { name: "Закрепить email" }).fill(email);
+  await admin.getByRole("button", { name: "Выбрать отделы и роли", exact: true }).click();
   await admin.getByRole("checkbox", { name: role, exact: true }).check();
   await admin.getByRole("checkbox", { name: department, exact: true }).check();
   await admin.getByRole("button", { name: "Создать ссылку" }).click();
@@ -97,7 +99,7 @@ test("сценарий защиты на реальном API с Kafka и WebSoc
 
     const { adminSession, adminUser, firstUser, secondUser } = await test.step("Приглашения, отдел и общая роль", async () => {
       await admin.goto("/company");
-      await admin.getByLabel("Рабочий Email").fill(email);
+      await admin.getByLabel("Логин или email").fill(email);
       await admin.getByLabel("Пароль", { exact: true }).fill(password);
       await admin.getByRole("button", { name: "Войти", exact: true }).click();
       await expect(admin.getByRole("heading", { name: "Компания", exact: true, level: 1 })).toBeVisible();

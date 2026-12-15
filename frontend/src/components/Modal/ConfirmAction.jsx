@@ -5,7 +5,7 @@ export default function ConfirmAction({ title, children, buttonLabel, onConfirm,
   const { pending, error, submit } = useSubmit();
   const close = () => { if (!pending) onClose(); };
   return (
-    <Modal title={title} width={460} onClose={close}>
+    <Modal title={title} compact onClose={close}>
       <form className="form-stack" onSubmit={(event) => {
         event.preventDefault();
         submit(async () => {

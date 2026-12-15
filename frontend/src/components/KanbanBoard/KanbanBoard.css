@@ -9,7 +9,8 @@
 .kanban-col {
   display: flex;
   flex-direction: column;
-  flex: 0 0 286px;
+  flex: 1 0 286px;
+  min-width: 0;
   max-height: calc(100vh - 200px);
   border: 1px solid var(--line);
   border-radius: var(--r-lg);
@@ -24,6 +25,10 @@
 .kanban-col-head {
   padding: 12px 14px;
   border-bottom: 1px solid var(--line);
+  border-radius: calc(var(--r-lg) - 1px) calc(var(--r-lg) - 1px) 0 0;
+  background-color: var(--surface-2);
+  background-color: color-mix(in srgb, var(--stage-color, var(--info)) 16%, var(--surface));
+  box-shadow: inset 0 2px var(--stage-color, var(--line-strong));
 }
 
 .kanban-col-title-row {
@@ -47,6 +52,8 @@
   border-radius: 50%;
   flex-shrink: 0;
 }
+
+.kanban-col .stage-dot { background-color: var(--stage-color); }
 
 .kanban-col-sub {
   margin-top: 4px;
@@ -75,6 +82,12 @@
 .kanban-card:hover {
   border-color: var(--line-strong);
 }
+
+.deal-card { position: relative; }
+.deal-card-open { border: 0; background: none; padding: 0; text-align: left; }
+.deal-card-open::after { content: ""; position: absolute; inset: 0; border-radius: var(--r-md); }
+.deal-card-open:focus-visible::after { outline: 2px solid var(--accent); }
+.deal-card .employee-link { position: relative; z-index: 1; }
 
 .kanban-card-title {
   display: block;

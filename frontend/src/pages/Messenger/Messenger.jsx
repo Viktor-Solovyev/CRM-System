@@ -1,6 +1,6 @@
 import { useCallback, useState } from "react";
 import { api, can } from "../../api/client";
-import Avatar from "../../components/Avatar/Avatar";
+import { EmployeeLink } from "../Profile/EmployeeCard";
 import EntityChat from "../../components/EntityChat/EntityChat";
 import Icon from "../../components/Icon/Icon";
 import Modal from "../../components/Modal/Modal";
@@ -16,7 +16,7 @@ import "./Messenger.css";
 
 function ChatIcon({ icon, person }) {
   return person
-    ? <Avatar name={person.full_name} src={person.avatar} size={36} />
+    ? <EmployeeLink user={person} variant="avatar" size={36} />
     : <span className="messenger-chat-icon"><Icon name={icon} size={19} /></span>;
 }
 
@@ -26,19 +26,20 @@ function DialogList({ dialogs, activeId, onSelect, request, empty }) {
       {(request.error || !dialogs.length) && <RequestState request={request} empty={empty} />}
       <ul aria-label="Диалоги">
         {dialogs.map(({ id, title, detail, timestamp, unread, person, icon }) => (
-          <li key={id}>
-            <button type="button" className={`messenger-dialog ${id === activeId ? "active" : ""}`}
-              aria-current={id === activeId ? "page" : undefined} onClick={() => onSelect(id)}>
-              <ChatIcon icon={icon} person={person} />
-              <span className="messenger-dialog-text">
-                <strong>{title}</strong>
+          <li key={id} className={`messenger-dialog ${id === activeId ? "active" : ""}`}>
+            <ChatIcon icon={icon} person={person} />
+            <span className="messenger-dialog-text">
+              {person && <strong><EmployeeLink user={person} variant="name" /></strong>}
+              <button type="button" className="messenger-dialog-open" aria-current={id === activeId ? "page" : undefined}
+                aria-label={person ? `Открыть диалог · ${title}` : undefined} onClick={() => onSelect(id)}>
+                {!person && <strong>{title}</strong>}
                 <span className="muted">{detail}</span>
-              </span>
-              {(timestamp || unread > 0) && <span className="messenger-dialog-meta">
-                {timestamp && <time dateTime={timestamp}>{formatDateTime(timestamp)}</time>}
-                {unread > 0 && <span className="badge badge-accent" title="Непрочитанные сообщения">{unread}</span>}
-              </span>}
-            </button>
+              </button>
+            </span>
+            {(timestamp || unread > 0) && <span className="messenger-dialog-meta">
+              {timestamp && <time dateTime={timestamp}>{formatDateTime(timestamp)}</time>}
+              {unread > 0 && <span className="badge badge-accent" title="Непрочитанные сообщения">{unread}</span>}
+            </span>}
           </li>
         ))}
       </ul>
@@ -53,7 +54,7 @@ function ThreadHeader({ title, icon, person, onBack, children }) {
         <Icon name="chevronLeft" />
       </button>
       <ChatIcon icon={icon} person={person} />
-      <h2>{title}</h2>
+      <h2>{person ? <EmployeeLink user={person} variant="name" /> : title}</h2>
       {children}
     </header>
   );
@@ -92,13 +93,11 @@ function RoomThread({ room, usersById, currentUserId, onBack, icon }) {
         <button className="btn btn-sm" onClick={() => readRoom(readFailure.messageId)}>Повторить отметку</button>
       </div>}
       <EntityChat entityType="room" entityId={room.id} currentUserId={currentUserId} memberIds={room.member_ids} onSeen={readRoom} />
-      {showPeople && <Modal title={`Участники · ${room.title}`} onClose={() => setShowPeople(false)}>
+      {showPeople && <Modal title={`Участники · ${room.title}`} compact onClose={() => setShowPeople(false)}>
         <ul className="form-stack">
           {room.member_ids.map((id) => {
             const user = usersById.get(id);
-            return <li key={id} className="messenger-person"><Avatar name={user?.full_name || "Сотрудник"} src={user?.avatar} size={32} />
-              <span>{user?.full_name || "Сотрудник"}</span>
-            </li>;
+            return <li key={id} className="messenger-person"><EmployeeLink user={user} /></li>;
           })}
         </ul>
       </Modal>}

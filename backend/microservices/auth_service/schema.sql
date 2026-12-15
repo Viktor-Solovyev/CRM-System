@@ -13,6 +13,12 @@ CREATE TABLE IF NOT EXISTS auth_schema.users (
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+ALTER TABLE auth_schema.users ADD COLUMN IF NOT EXISTS birth_date DATE;
+ALTER TABLE auth_schema.users ADD COLUMN IF NOT EXISTS position VARCHAR(120) NOT NULL DEFAULT '';
+ALTER TABLE auth_schema.users ADD COLUMN IF NOT EXISTS work_phone VARCHAR(40) NOT NULL DEFAULT '';
+ALTER TABLE auth_schema.users ADD COLUMN IF NOT EXISTS about VARCHAR(1000) NOT NULL DEFAULT '';
+ALTER TABLE auth_schema.users ADD COLUMN IF NOT EXISTS share_birth_date BOOLEAN NOT NULL DEFAULT FALSE;
+
 CREATE TABLE IF NOT EXISTS auth_schema.departments (
     department_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     name VARCHAR(150) NOT NULL,
@@ -83,6 +89,10 @@ CREATE TABLE IF NOT EXISTS auth_schema.outbox_events (
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     sent_at TIMESTAMPTZ
 );
+
+-- У приглашения по SMS адрес для входа заполняется при активации.
+ALTER TABLE auth_schema.invites ALTER COLUMN email DROP NOT NULL;
+ALTER TABLE auth_schema.invites ADD COLUMN IF NOT EXISTS delivery_channel VARCHAR(10) NOT NULL DEFAULT 'link';
 
 CREATE INDEX IF NOT EXISTS idx_auth_users_email_lower ON auth_schema.users (LOWER(email));
 CREATE INDEX IF NOT EXISTS idx_auth_invites_token ON auth_schema.invites (token);

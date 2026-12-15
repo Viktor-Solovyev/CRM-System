@@ -1,0 +1,36 @@
+.employee-identity {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.employee-link {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  border-radius: var(--r-sm);
+  text-align: inherit;
+}
+
+.employee-link:hover { color: var(--accent-text); text-decoration: underline; }
+.employee-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.employee-identity > span:last-child { overflow-wrap: anywhere; }
+
+.employee-summary {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  overflow-wrap: anywhere;
+}
+
+.employee-labels { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.employee-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 10px; margin: 0; }
+.employee-facts > div, .employee-about { padding: 12px; background: var(--surface-2); border-radius: var(--r-md); }
+.employee-facts dt { color: var(--text-2); font-size: 13px; }
+.employee-facts dd { margin: 4px 0 0; overflow-wrap: anywhere; }
+.employee-about p { margin-top: 6px; overflow-wrap: anywhere; }
+.profile-panel { display: grid; gap: 20px; }
+.profile-age { display: flex; align-items: center; }
+.profile-theme { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }

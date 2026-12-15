@@ -19,7 +19,7 @@ export default function NewRoom({ kind, usersRequest, currentUserId, person, onC
   const close = () => { if (!pending) onClose(); };
 
   return (
-    <Modal title={isGroup ? "Новая группа" : "Новый диалог"} width={500} onClose={close}>
+    <Modal title={isGroup ? "Новая группа" : "Новый диалог"} onClose={close}>
       <form className="form-stack" onSubmit={(event) => {
         event.preventDefault();
         if (!ready) return;

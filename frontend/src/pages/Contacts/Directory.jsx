@@ -153,7 +153,7 @@ function RecordDialog({ type, config, recordId, editable, onChanged, onClose }) 
 
   return (
     <>
-      <Modal title={recordId ? (record ? config.label(record) : "Карточка") : config.create} width={670} onClose={onClose}>
+      <Modal title={recordId ? (record ? config.label(record) : "Карточка") : config.create} onClose={onClose}>
         {editing ? <RecordForm type={type} config={config} record={record} onCancel={closeEdit} onSave={save} />
           : !record ? <RequestState request={request} /> : (
             <div className="form-stack">

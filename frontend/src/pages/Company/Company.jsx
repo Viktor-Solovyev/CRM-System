@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { api } from "../../api/client";
-import Avatar from "../../components/Avatar/Avatar";
+import { EmployeeLink } from "../Profile/EmployeeCard";
 import ConfirmAction from "../../components/Modal/ConfirmAction";
 import Modal from "../../components/Modal/Modal";
 import RequestState from "../../components/RequestState/RequestState";
@@ -119,8 +119,8 @@ export default function Company({
               {visibleUsers.map((user) => (
                 <tr key={user.user_id}>
                   <td><div className="company-person">
-                    <Avatar name={user.full_name} src={user.avatar} size={34} />
-                    <div><strong>{user.full_name}</strong><div className="muted">{user.email}</div></div>
+                    <EmployeeLink user={user} variant="avatar" size={34} />
+                    <div><strong><EmployeeLink user={user} variant="name" /></strong><div className="muted">{user.email}</div></div>
                   </div></td>
                   <td>{user.roles?.map((role) => role.name).join(", ") || "—"}</td>
                   <td>{user.departments?.map((department) => department.name).join(", ") || "—"}</td>
@@ -144,7 +144,7 @@ export default function Company({
       {tab === "structure" && modalGroup && (
         <Modal
           title={`Сотрудники · ${membersDepartmentId === "" ? "Компания" : (modalGroup.department?.name || "Отдел")}`}
-          width={640}
+          compact
           onClose={() => setMembersDepartmentId(null)}
           footer={<button type="button" className="btn" onClick={() => setMembersDepartmentId(null)}>Закрыть</button>}
         >
@@ -196,7 +196,9 @@ export default function Company({
           </div>
         </Modal>
       )}
-      {inviting && <InviteEmployee rolesRequest={rolesRequest} departmentsRequest={departmentsRequest} onClose={() => setInviting(false)} />}
+      {inviting && <InviteEmployee rolesRequest={rolesRequest} departmentsRequest={departmentsRequest}
+        users={users} canManage={canManage} onClose={() => setInviting(false)}
+        onOrganizationChanged={() => { usersRequest.reload(); departmentsRequest.reload(); }} />}
       {assignmentUser && <UserAssignments user={assignmentUser} roles={roles} departments={departments}
         onClose={() => setAssignmentUser(null)} onSaved={(updated) => { usersRequest.reload(); onCurrentUserChanged?.(updated); }} />}
       {companyEditor && <CompanyDirectorEditor directorUserId={directorUserId} users={users}
@@ -228,10 +230,10 @@ function ModalEmployeeRow({ user, badgeLabel = "", subRoleNote = "", showDepartm
   return (
     <li className="company-modal-person">
       <div className="company-person">
-        <Avatar name={user.full_name} src={user.avatar} size={36} />
+        <EmployeeLink user={user} variant="avatar" size={36} />
         <div className="company-modal-person-info">
           <div className="company-modal-person-head">
-            <strong>{user.full_name}</strong>
+            <strong><EmployeeLink user={user} variant="name" /></strong>
             {badgeLabel && <span className="badge badge-accent">{badgeLabel}</span>}
           </div>
           <div className="muted">{user.email}</div>

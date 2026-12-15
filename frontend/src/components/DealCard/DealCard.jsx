@@ -1,12 +1,13 @@
 import Avatar from "../Avatar/Avatar";
+import { EmployeeLink } from "../../pages/Profile/EmployeeCard";
 import { formatDay, formatMoney, isOverdue } from "../../utils/format";
 
-export default function DealCard({ deal, ownerName, companyName, onOpen }) {
+export default function DealCard({ deal, owner, companyName, onOpen }) {
   const overdue = isOverdue(deal.deadline_at, Boolean(deal.closed_at));
 
   return (
-    <button type="button" className="kanban-card" onClick={() => onOpen(deal)}>
-      <span className="kanban-card-title">{deal.title}</span>
+    <div className="kanban-card deal-card">
+      <button type="button" className="kanban-card-title deal-card-open" onClick={() => onOpen(deal)}>{deal.title}</button>
       {deal.subject && <span className="muted card-subject">{deal.subject}</span>}
       {companyName && <span className="muted card-subject">{companyName}</span>}
 
@@ -20,9 +21,9 @@ export default function DealCard({ deal, ownerName, companyName, onOpen }) {
               {formatDay(deal.deadline_at)}
             </span>
           )}
-          <Avatar name={ownerName || "?"} size={22} />
+          {owner ? <EmployeeLink user={owner} variant="avatar" size={22} /> : <Avatar name="?" size={22} />}
         </span>
       </span>
-    </button>
+    </div>
   );
 }

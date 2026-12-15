@@ -21,10 +21,13 @@
 | `POST /api/auth/login` | Вход сотрудника (`email`, `password`), блокировка после 5 ошибок на 10 мин |
 | `GET /api/auth/me` | Текущий пользователь, роли, отделы и объединённые права |
 | `POST /api/auth/logout` | Увеличивает `token_version` для отзыва текущей сессии |
-| `POST /api/auth/invites` | Создание одноразовой ссылки-приглашения `/invite/:token` |
+| `POST /api/auth/invites` | Создание одноразового приглашения. `channel` — `link` по умолчанию, `email` через SMTP или `sms` через SMS.RU. Для ссылки `email` необязателен, для письма нужен `email`, для SMS — `phone`. Назначения отделов и ролей требуют `org.manage`. Ответ содержит `invite_path` и абсолютный `invite_url` при настроенном адресе CRM. |
 | `GET /api/auth/invites/{token}` | Проверка статуса приглашения |
-| `POST /api/auth/invites/{token}/accept` | Регистрация по приглашению и выдача JWT |
-| `GET /api/users`, `PATCH /api/users/profile` | Список сотрудников и обновление профиля |
+| `POST /api/auth/invites/{token}/accept` | Активация приглашения и выдача JWT. Если `GET` вернул `email: null`, передайте `email` для входа вместе с ФИО и паролем. |
+| `GET /api/users` | Список сотрудников для выбора и назначений |
+| `GET /api/users/profile`, `PATCH /api/users/profile` | Свой профиль. Можно изменить `full_name`, `avatar`, `position`, `work_phone`, `about`, `birth_date` в формате `YYYY-MM-DD` и флаг `share_birth_date`. Значение `birth_date: null` очищает дату. |
+| `GET /api/users/{id}` | Карточка сотрудника для авторизованных коллег. Включает рабочий email и телефон, должность, описание, аватар, роли, отделы и статус. Дата рождения видна при включённом `share_birth_date`. Возраст вычисляет интерфейс. |
+| `POST /api/users` | Ручная регистрация сотрудника с правом `org.manage`. Передайте `email`, `full_name`, `password` и при необходимости `role_ids`, `department_ids`. Возвращает данные созданного сотрудника. |
 | `POST /api/users/{id}/deactivate` | Деактивация, рост `token_version`, расчёт преемника и надёжная отправка `user_deactivated` через `auth_schema.outbox_events` |
 | `GET/PATCH /api/org/company` | Настройка директора компании (`director_user_id`) |
 | `GET /api/org/scope` | Актуальные права пользователя, отделы, дочерние отделы и списки их сотрудников |
@@ -32,6 +35,8 @@
 | `GET/POST/PATCH/DELETE /api/org/roles` | Авторские роли, матрица прав и привязка `user_ids` / `department_ids` |
 | `PUT /api/org/roles/{id}/assignments` | Привязка сотрудников и отделов к роли в матрице прав |
 | `PUT /api/org/users/{id}/assignments` | Назначение отделов и ролей сотруднику |
+
+Поле `delivery_status` в ответе создания приглашения сообщает, создана ли ссылка для ручной передачи (`link`), принял ли сервис сообщение (`sent`), отсутствуют ли настройки доставки (`unavailable`) или сервис не подтвердил отправку (`failed`). При недоступности доставки ссылка остаётся действительной для ручной передачи.
 
 **Пример ответа `POST /api/users/{id}/deactivate`:**
 ```json
