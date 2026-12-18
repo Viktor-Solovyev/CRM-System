@@ -64,6 +64,9 @@ export default function Sidebar({
   const canSeePipelines = can(currentUser, "pipelines.view");
   const canSeeDeals = canSeePipelines || can(currentUser, "deals.work_own") || can(currentUser, "deals.view_department") || can(currentUser, "deals.view_subdepartments") || can(currentUser, "deals.view_all");
   const canSeeContacts = can(currentUser, "contacts.view");
+  const canSeeEmployeesTasks = can(currentUser, "*") || can(currentUser, "tasks.view_department") || can(currentUser, "tasks.view_subdepartments") || can(currentUser, "tasks.view_all");
+  const canCreateBoard = can(currentUser, "boards.create") || can(currentUser, "boards.work");
+  const canCreateTask = can(currentUser, "tasks.work_own");
 
   return (
     <aside className={`sidebar ${collapsed ? "collapsed" : ""}`}>
@@ -93,10 +96,14 @@ export default function Sidebar({
         <NavGroup active={currentRoute.startsWith("tasks-")} label="Задачи" icon="tasks"
           collapsed={collapsed} startExpanded onOpen={() => onNavigate("tasks-my")}>
           <NavItem sub active={currentRoute === "tasks-my"} label="Мои задачи" onClick={() => onNavigate("tasks-my")} />
-          {can(currentUser, "boards.view") && (
-            <NavItem sub active={currentRoute === "tasks-boards"} label="Общие задачи" onClick={() => onNavigate("tasks-boards")} />
+          <NavItem sub active={currentRoute === "tasks-boards"} label="Доски" onClick={() => onNavigate("tasks-boards")} />
+          {canSeeEmployeesTasks && (
+            <NavItem sub active={currentRoute === "tasks-employees"} label="Сотрудники" onClick={() => onNavigate("tasks-employees")} />
           )}
-          {can(currentUser, "tasks.work_own") && (
+          {canCreateBoard && (
+            <NavItem sub active={currentRoute === "tasks-new-board"} label="Создать доску" onClick={() => onNavigate("tasks-new-board")} />
+          )}
+          {canCreateTask && (
             <NavItem sub active={currentRoute === "tasks-new"} label="Создать задачу" onClick={() => onNavigate("tasks-new")} />
           )}
         </NavGroup>

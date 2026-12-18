@@ -197,22 +197,23 @@ test("сценарий защиты на реальном API с Kafka и WebSoc
         return items.find((entry) => entry.pipeline_id === pipelineId).stages[1].name;
       }).toBe("Переговоры");
 
-      await admin.goto("/tasks/boards");
-      await admin.getByRole("button", { name: "+ Новая доска" }).click();
-      const boardForm = admin.getByRole("dialog", { name: "Новая доска задач" });
-      await boardForm.getByLabel("Название доски").fill(board);
-      await boardForm.getByRole("combobox", { name: "Кому доступна доска", exact: true }).selectOption("department");
-      await boardForm.getByRole("combobox", { name: "Отдел", exact: true }).selectOption({ label: department });
-      await boardForm.getByRole("checkbox", { name: employee, exact: true }).check();
-      await boardForm.getByRole("button", { name: "Создать", exact: true }).click();
-      await admin.getByRole("button", { name: board }).click();
+      await admin.goto("/tasks/boards/new");
+      await admin.getByLabel("Название доски").fill(board);
+      await admin.getByRole("combobox", { name: "Масштаб доски", exact: true }).selectOption("department");
+      await admin.getByRole("combobox", { name: "Отдел", exact: true }).selectOption({ label: department });
+      await admin.getByRole("checkbox", { name: employee, exact: true }).check();
+      await admin.getByRole("button", { name: "Создать", exact: true }).click();
+      await expect(admin).toHaveURL(/\/tasks\/boards\/[^/]+$/);
       const boardId = new URL(admin.url()).pathname.split("/").at(-1);
+      await admin.getByRole("button", { name: "Участники и приглашения", exact: true }).click();
       const members = admin.getByRole("dialog", { name: `Участники · ${board}` });
-      await admin.getByRole("button", { name: "Участники", exact: true }).click();
-      await expect(members.getByRole("checkbox", { name: employee, exact: true })).toBeChecked();
-      await members.getByRole("checkbox", { name: colleague, exact: true }).check();
-      await members.getByRole("button", { name: "Сохранить", exact: true }).click();
-      await expect(members).toHaveCount(0);
+      await members.getByRole("combobox", { name: "Сотрудник", exact: true }).selectOption({ label: colleague });
+      await members.getByRole("button", { name: "Отправить приглашение", exact: true }).click();
+      await expect(members.getByText("Ожидает ответа")).toBeVisible();
+      await members.getByRole("button", { name: "Закрыть", exact: true }).click();
+      await second.goto("/tasks/boards");
+      await second.getByRole("button", { name: "Принять", exact: true }).first().click();
+      await expect(second).toHaveURL(new RegExp(`/tasks/boards/${boardId}$`));
       const { items } = await adminSession.get("/api/boards");
       expect(items.find((entry) => entry.board_id === boardId).member_ids).toEqual(
         expect.arrayContaining([firstUser.user_id, secondUser.user_id]),
@@ -263,7 +264,7 @@ test("сценарий защиты на реальном API с Kafka и WebSoc
       await deal.getByRole("button", { name: "+ Задача по сделке" }).click();
       await deal.getByLabel("Название задачи").fill(taskTitle);
       await deal.getByRole("combobox", { name: "Роль исполнителя", exact: true }).selectOption({ label: role });
-      await deal.getByRole("combobox", { name: "Общая доска", exact: true }).selectOption({ label: board });
+      await deal.getByRole("combobox", { name: "Доска задач", exact: true }).selectOption({ label: board });
       await deal.getByRole("button", { name: "Создать задачу", exact: true }).click();
       await expect(deal.getByRole("button", { name: taskTitle, exact: true })).toBeVisible();
       const { items } = await adminSession.get(`/api/tasks?deal_id=${dealId}`);
@@ -276,7 +277,7 @@ test("сценарий защиты на реальном API с Kafka и WebSoc
       expect(persisted).toMatchObject({ taken_by_user_id: winner.user_id, status: "in_progress" });
 
       await second.goto(`/tasks/boards/${boardId}`);
-      await expect(second.getByRole("button", { name: "Участники", exact: true })).toHaveCount(0);
+      await expect(second.getByRole("button", { name: "Настройки доски", exact: true })).toHaveCount(0);
       await second.getByRole("button", { name: taskTitle }).click();
       const secondTask = second.getByRole("dialog", { name: taskTitle });
       await expect(secondTask.getByRole("link", { name: title, exact: true })).toBeVisible();

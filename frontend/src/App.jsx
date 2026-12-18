@@ -26,7 +26,9 @@ const ROUTES = {
   deals: ["/deals", "Воронки сделок"],
   "all-deals": ["/deals/all", "Все сделки"],
   "tasks-my": ["/tasks/my", "Задачи / Мои задачи"],
-  "tasks-boards": ["/tasks/boards", "Задачи / Общие задачи"],
+  "tasks-boards": ["/tasks/boards", "Задачи / Доски"],
+  "tasks-employees": ["/tasks/employees", "Задачи / Сотрудники"],
+  "tasks-new-board": ["/tasks/boards/new", "Задачи / Создать доску"],
   "tasks-new": ["/tasks/new", "Задачи / Создать задачу"],
   contacts: ["/contacts", "Клиенты"],
   companies: ["/companies", "Организации"],
@@ -36,7 +38,11 @@ const ROUTES = {
 };
 
 function routeFor(path) {
-  if (path.startsWith("/tasks/boards/")) return "tasks-boards";
+  if (path === "/tasks/boards/new") return "tasks-new-board";
+  if (path.startsWith("/tasks/boards")) return "tasks-boards";
+  if (path.startsWith("/tasks/employees")) return "tasks-employees";
+  if (path === "/tasks/new") return "tasks-new";
+  if (path === "/tasks") return "tasks-my";
   if (/^\/messenger(?:\/[^/]+)?\/?$/.test(path)) return "messenger";
   return Object.keys(ROUTES).find((id) => ROUTES[id][0] === path) || "deals";
 }
@@ -57,7 +63,7 @@ export default function App() {
   const parentQuery = dealId && state?.dealOrigin ? state.dealSearch || "" : search;
   const route = routeFor(parentPath);
   const query = new URLSearchParams(parentQuery);
-  const boardId = readPathID(parentPath, /^\/tasks\/boards\/([^/]+)\/?$/);
+  const boardId = route === "tasks-boards" ? readPathID(parentPath, /^\/tasks\/boards\/([^/]+)\/?$/) : "";
 
   const [theme, setTheme] = useState(() => localStorage.getItem("crm_theme") || "dark");
   const [collapsed, setCollapsed] = useState(() => window.innerWidth < 900);
@@ -65,6 +71,7 @@ export default function App() {
   const [booting, setBooting] = useState(() => Boolean(getToken() && !inviteToken));
   const [dealRevision, setDealRevision] = useState(0);
   const [assignmentsRevision, setAssignmentsRevision] = useState(0);
+  const [activeBoardMeta, setActiveBoardMeta] = useState(null);
   const pipelinesRequest = useApiResource(can(currentUser, "pipelines.view") ? "/api/pipelines" : null);
   const pipelines = pipelinesRequest.data?.items || [];
   const selectedPipelineId = query.get("pipeline") || pipelines[0]?.pipeline_id || "";
@@ -146,6 +153,7 @@ export default function App() {
   function openNotification({ entity_type: type, entity_id: id, room_kind: kind }) {
     if (type === "room") openMessenger(kind === "group" ? "group" : "direct", id);
     else if (type === "deal" && (can(currentUser, "pipelines.view") || can(currentUser, "deals.work_own") || can(currentUser, "deals.view_department"))) openDeal(id, "chat");
+    else if (type === "board") navigate("/tasks/boards");
     else if (type === "task") {
       navigate(`/tasks/my?task=${encodeURIComponent(id)}&tab=chat`);
     } else {
@@ -183,7 +191,36 @@ export default function App() {
       />
       <div className="app-main">
         <header className="app-header">
-          <div className="crumbs"><span className="crumb-current">{ROUTES[route][1]}</span></div>
+          <div className="crumbs">
+            {route === "tasks-boards" && boardId ? (
+              <>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm crumb-back"
+                  onClick={() => {
+                    if (state?.fromBoardOrigin) navigate(state.fromBoardOrigin);
+                    else if (window.history.length > 1) window.history.back();
+                    else navigate("/tasks/boards");
+                  }}
+                  title="Вернуться на предыдущий экран"
+                  aria-label="Вернуться назад"
+                >
+                  <Icon name="chevronLeft" size={15} />
+                  <span>Назад</span>
+                </button>
+                <span className="crumb-sep">/</span>
+                <button type="button" className="crumb-link" onClick={() => navigate("/tasks/boards")}>
+                  Задачи / Доски
+                </button>
+                <span className="crumb-sep">/</span>
+                <span className="crumb-current">
+                  {activeBoardMeta?.board_id === boardId ? activeBoardMeta.name : "Доска"}
+                </span>
+              </>
+            ) : (
+              <span className="crumb-current">{ROUTES[route][1]}</span>
+            )}
+          </div>
           <div className="header-actions">
             <Notifications key={currentUser.user_id} onOpenEntity={openNotification} />
             <button className="btn btn-ghost btn-icon btn-sm" onClick={toggleTheme} title="Переключить тему" aria-label="Переключить тему">
@@ -210,6 +247,15 @@ export default function App() {
             filters={query} onFiltersChange={changeQuery} />}
           {route.startsWith("tasks-") && (
             <Tasks key={route} mode={route.slice(6)} currentUser={currentUser} onNavigate={showRoute} boardId={boardId}
+              theme={theme}
+              initialBoardTaskId={route === "tasks-boards" ? query.get("task") : null}
+              onActiveBoardChange={setActiveBoardMeta}
+              onOpenBoard={(id, taskId = "") => navigate(
+                id
+                  ? `/tasks/boards/${encodeURIComponent(id)}${taskId ? `?task=${encodeURIComponent(taskId)}` : ""}`
+                  : "/tasks/boards",
+                { state: { fromBoardOrigin: `${parentPath}${parentQuery}` } },
+              )}
               onBoardChange={(id) => navigate(id ? `/tasks/boards/${encodeURIComponent(id)}` : "/tasks/boards")}
               notificationTaskId={route === "tasks-my" ? query.get("task") : null}
               notificationTaskTab={query.get("tab") === "details" ? "details" : "chat"}

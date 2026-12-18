@@ -87,10 +87,15 @@
 
 | Метод и путь | Назначение |
 | :--- | :--- |
-| `GET/POST /api/boards`, `PUT /api/boards/{id}/members` | Общие доски задач (`member_ids` возвращается для досок, доступных для управления; `columns` содержат `status_code`: `"open" \| "in_progress" \| "done" \| null`) |
-| `GET /api/tasks` | Выборка задач (`scope=my\|role\|created\|all`, `board_id`, `deal_id`, `status`, `q` по названию, `limit`, `offset`) |
+| `GET/POST /api/boards`, `PATCH/DELETE /api/boards/{id}`, `POST /api/boards/{id}/join` | Доски задач (`visibility`: `'public' \| 'private'`, `accent_color`, `preview_data_uri`, `columns` со `status_code`: `"open" \| "in_progress" \| "review" \| "done" \| null`). Приватные доски видны только участникам и `*`. |
+| `POST /api/boards/{id}/columns`, `PATCH /api/boards/{id}/columns/reorder`, `PATCH/DELETE /api/boards/{id}/columns/{cid}` | Добавление колонок прямо на доске, изменение порядка (DnD), переименование и удаление колонок |
+| `GET /api/boards/{id}/preview.svg` | SVG-изображение превью канбан-доски (`?theme=dark\|light`, пересчёт при `preview_dirty`) |
+| `GET /api/boards/invites/my`, `GET/POST /api/boards/{id}/invites`, `POST /api/boards/invites/{id}/respond` | Персональные приглашения в закрытые/открытые доски и ответ (`accept`/`decline`) |
+| `PUT /api/boards/{id}/members`, `DELETE /api/boards/{id}/members/{uid}` | Управление составом и ролями участников (`owner`/`editor`/`member`) |
+| `GET /api/tasks/employees`, `GET /api/tasks/employees/{user_id}` | Обзор доступных по правам сотрудников (`tasks.view_department\|subdepartments\|all`) с их персональной доской и задачами |
+| `GET /api/tasks` | Выборка задач (`scope=my\|role\|created\|department\|subdepartments\|all`, `board_id`, `deal_id`, `status`, `q` по названию, `limit`, `offset`). Возвращает также `assignee_ids`, `board_name`, `board_accent_color`, `column_name`, `is_overdue`. |
 | `GET /api/tasks/{id}` | Получение одной задачи с проверкой прав доступа (`403` / `404`) |
-| `POST /api/tasks`, `PATCH/DELETE /api/tasks/{id}` | Создание, обновление (синхронизация `column_id` и `status`), удаление |
+| `POST /api/tasks`, `PATCH/DELETE /api/tasks/{id}` | Создание, обновление (синхронизация `column_id`, `status` и соисполнителей `task_assignees`), удаление |
 | `POST /api/tasks/{id}/claim` | Атомарное взятие задачи авторской роли (`WHERE taken_by_user_id IS NULL AND status <> 'done'`, перенос колонки в «В работе») |
 
 **Пример ответа `GET /api/tasks/{id}`:**
@@ -159,7 +164,7 @@
 
 - `crm.deals.events`: `deal_created`, `deal_updated`, `deal_stage_changed`
 - `crm.contacts.events`: `company_created`, `contact_created`, `contact_anonymized`
-- `crm.tasks.events`: `task_created`, `task_claimed`
+- `crm.tasks.events`: `task_created`, `task_claimed`, `board_invite_created`
 - `crm.users.events`: `user_deactivated` (содержит `deactivated_user_id` и `successor_user_id`)
 
 ---

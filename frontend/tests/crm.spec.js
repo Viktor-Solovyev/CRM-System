@@ -154,9 +154,67 @@ test("карточка задачи на доске, движение со ст�
   fixture.data.overrides.push((method, url) => method === "GET" && url.pathname === "/api/users"
     ? { status: 500, json: { detail: "Справочник недоступен" } } : null);
   await page.getByRole("button", { name: "Мои задачи", exact: true }).click();
-  await page.getByRole("button", { name: "Собрать смету" }).click();
+  await page.getByRole("button", { name: "Собрать смету", exact: true }).click();
   await page.getByRole("button", { name: "Чат задачи" }).click();
   await expect(page.getByText("Смета почти готова")).toBeVisible();
+});
+
+test("категории задач, превью досок, приглашения в закрытую доску и вкладка Сотрудники", async ({ page }) => {
+  const fixture = crmFixture();
+  fixture.data.boards.push({
+    board_id: "board-open",
+    name: "Открытый бэклог",
+    visibility: "public",
+    accent_color: "#3fbe94",
+    creator_id: "admin",
+    member_ids: ["admin"],
+    members: [{ user_id: "admin", board_role: "owner" }],
+    columns: fixture.data.boards[0].columns,
+  });
+  fixture.data.boards.push({
+    board_id: "board-secret",
+    name: "Секретная доска",
+    visibility: "private",
+    accent_color: "#ef4444",
+    creator_id: "admin",
+    member_ids: ["admin"],
+    members: [{ user_id: "admin", board_role: "owner" }],
+    columns: fixture.data.boards[0].columns,
+  });
+
+  await fixture.setup(page, "staff");
+  await page.goto("/tasks/my");
+  // Обычный сотрудник (staff без tasks.view_*) не видит вкладку Сотрудники в меню
+  await expect(page.getByRole("button", { name: "Сотрудники", exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "Доски", exact: true }).click();
+  await expect(page.getByRole("img", { name: "Превью доски Открытый бэклог" })).toBeVisible();
+  await expect(page.getByText("Секретная доска")).toHaveCount(0);
+  await page.locator("article", { hasText: "Открытый бэклог" }).getByRole("button", { name: "Вступить" }).click();
+  expect(fixture.data.boards[1].member_ids).toContain("staff");
+
+  // Администратор видит 5 вкладок, крошки с названием доски, шестерёнку, добавление/перемещение колонок
+  await fixture.setup(page, "admin");
+  await page.goto("/tasks/my");
+  await expect(page.getByRole("button", { name: "Сотрудники", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Создать доску", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Создать задачу", exact: true })).toBeVisible();
+  const doneCategory = page.locator(".task-cat-panel", { hasText: "Завершённые недавно" });
+  await expect(doneCategory.getByRole("button", { name: "Завершённые недавно" })).toHaveAttribute("aria-expanded", "false");
+  await page.getByRole("button", { name: "Канбан", exact: true }).click();
+  await expect(page.locator(".kanban-col")).toHaveCount(4);
+
+  await page.getByRole("button", { name: "Сотрудники", exact: true }).click();
+  await expect(page.getByRole("button", { name: /Демо Менеджер/ })).toBeVisible();
+
+  await page.goto("/tasks/boards/board-1");
+  await expect(page.locator(".crumbs")).toContainText("Задачи / Доски");
+  await expect(page.locator(".crumbs")).toContainText("Продажи · задачи");
+  await expect(page.getByRole("button", { name: "Настройки доски", exact: true })).toBeVisible();
+  await page.getByPlaceholder("Название колонки…").fill("Тестирование");
+  await page.getByRole("button", { name: "+ Добавить колонку" }).click();
+  await expect(page.locator(".kanban-col-head", { hasText: "Тестирование" })).toBeVisible();
+  await page.getByRole("button", { name: "Вернуться назад", exact: true }).click();
+  await expect(page).toHaveURL(/\/tasks\/boards$/);
 });
 
 test("при конфликте взятия ролевой задачи список обновляется", async ({ page, browser, baseURL }) => {
@@ -167,9 +225,7 @@ test("при конфликте взятия ролевой задачи спи�
     const colleague = await context.newPage();
     await fixture.setup(colleague, "staff");
     await Promise.all([page.goto("/tasks/my"), colleague.goto("/tasks/my")]);
-    await page.getByRole("button", { name: "Задачи роли" }).click();
-    await colleague.getByRole("button", { name: "Задачи роли" }).click();
-    const take = (tab) => tab.getByRole("row").filter({ hasText: "Задача менеджера" }).getByRole("button", { name: "Взять в работу" });
+    const take = (tab) => tab.locator("article", { hasText: "Задача менеджера" }).getByRole("button", { name: "Взять в работу" });
     await expect(take(page)).toBeEnabled();
     await expect(take(colleague)).toBeEnabled();
     await take(colleague).click();
@@ -797,7 +853,7 @@ test("формы создания используют общую ширину �
   await page.setViewportSize({ width: 1440, height: 900 });
   await crmFixture().setup(page);
   for (const [url, trigger, title] of [
-    ["/tasks/boards", "+ Новая доска", "Новая доска задач"],
+    ["/tasks/boards/board-1", "Настройки доски", "Настройки · Продажи · задачи"],
     ["/contacts", "+ Новый клиент", "Новый клиент"],
     ["/company", "Пригласить сотрудника", "Пригласить сотрудника"],
     ["/messenger", "Новый диалог", "Новый диалог"],
@@ -810,15 +866,14 @@ test("формы создания используют общую ширину �
   }
 
   await page.setViewportSize({ width: 390, height: 520 });
-  await page.goto("/tasks/boards");
-  await page.getByRole("button", { name: "+ Новая доска", exact: true }).click();
-  const dialog = page.getByRole("dialog", { name: "Новая доска задач" });
-  await dialog.getByLabel("Кому доступна доска").selectOption("department");
+  await page.goto("/tasks/boards/board-1");
+  await page.getByRole("button", { name: "Настройки доски", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Настройки · Продажи · задачи" });
   const bounds = await dialog.boundingBox();
   expect(bounds.width).toBe(370);
   expect(bounds.height).toBeLessThanOrEqual(500);
-  await dialog.getByRole("button", { name: "Создать", exact: true }).scrollIntoViewIfNeeded();
-  await expect(dialog.getByRole("button", { name: "Создать", exact: true })).toBeInViewport();
+  await dialog.getByRole("button", { name: "Сохранить", exact: true }).scrollIntoViewIfNeeded();
+  await expect(dialog.getByRole("button", { name: "Сохранить", exact: true })).toBeInViewport();
   await expect(dialog.getByRole("button", { name: "Закрыть", exact: true })).toBeInViewport();
 });
 

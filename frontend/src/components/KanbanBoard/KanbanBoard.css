@@ -22,6 +22,79 @@
   box-shadow: var(--focus);
 }
 
+.kanban-col.col-drag-over {
+  border-color: var(--accent);
+  transform: scale(1.015);
+  box-shadow: 0 8px 24px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+.kanban-col.col-dragging {
+  opacity: 0.65;
+}
+
+.kanban-col-head.is-reorderable {
+  cursor: grab;
+}
+
+.kanban-col-head.is-reorderable:active {
+  cursor: grabbing;
+}
+
+.kanban-col-grip {
+  color: var(--text-3);
+  flex-shrink: 0;
+}
+
+.kanban-col-name-btn {
+  border: 0;
+  background: transparent;
+  padding: 2px 4px;
+  border-radius: 4px;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.kanban-col-name-btn:hover {
+  background: var(--surface-3);
+}
+
+.kanban-col-rename-input {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 8px;
+  font-size: 13.5px;
+}
+
+.kanban-col-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.btn-xs {
+  padding: 3px;
+  min-width: 22px;
+  height: 22px;
+}
+
+.kanban-col-delete:hover {
+  color: var(--danger);
+}
+
+.kanban-inline-add {
+  display: grid;
+  gap: 6px;
+}
+
+.kanban-inline-add-actions {
+  display: flex;
+  gap: 6px;
+}
+
 .kanban-col-head {
   padding: 12px 14px;
   border-bottom: 1px solid var(--line);

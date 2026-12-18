@@ -25,12 +25,41 @@
 .crumbs {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   font-size: 14px;
+  min-width: 0;
+}
+
+.crumb-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+}
+
+.crumb-sep {
+  color: var(--text-3);
+}
+
+.crumb-link {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: var(--text-2);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.crumb-link:hover {
+  color: var(--accent-text);
+  text-decoration: underline;
 }
 
 .crumb-current {
   font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .header-actions { display: flex; align-items: center; gap: 8px; }

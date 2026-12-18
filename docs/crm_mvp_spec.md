@@ -38,10 +38,12 @@
    - `deal_field_preferences`: настройки видимости второстепенных полей карточки
 
 4. **`tasks_service` (`tasks_schema`)**
-   - `task_boards`: `board_id`, `name`, `description`, `scope_type` (`'company' | 'department' | 'team'`), `department_id` (nullable), `creator_id`, `created_at`
-   - `task_board_members`: `board_id`, `user_id` (настройка доступа к конкретной доске в UI)
+   - `task_boards`: `board_id`, `name`, `description`, `scope_type` (`'company' | 'department' | 'team'`), `visibility` (`'public' | 'private'`), `accent_color`, `preview_svg`, `preview_dirty`, `preview_updated_at`, `department_id` (nullable), `creator_id`, `created_at`
+   - `task_board_members`: `board_id`, `user_id`, `board_role` (`'owner' | 'editor' | 'member'`)
+   - `task_board_invites`: персональные приглашения на закрытые/командные доски (`invite_id`, `board_id`, `user_id`, `invited_by`, `board_role`, `status`)
    - `task_board_columns`: колонки общей доски (`board_id`, `name`, `position`)
-   - `tasks`: `task_id`, `title`, `description`, `status` (`'open' | 'in_progress' | 'done'`), `priority`, `deadline_at`, `deal_id` (nullable), `board_id` (nullable), `column_id` (nullable), `creator_id`, `assignee_user_id` (nullable), `assignee_role_id` (nullable), `taken_by_user_id` (nullable — заполняется кнопкой «Взять в работу»), `created_at`, `updated_at`
+   - `tasks`: `task_id`, `title`, `description`, `status` (`'open' | 'in_progress' | 'review' | 'done'`), `priority`, `deadline_at`, `deal_id` (nullable), `board_id` (nullable), `column_id` (nullable), `creator_id`, `assignee_user_id` (nullable), `assignee_role_id` (nullable), `taken_by_user_id` (nullable — заполняется кнопкой «Взять в работу»), `created_at`, `updated_at`
+   - `task_assignees`: связь многие-ко-многим для соисполнителей задачи (`task_id`, `user_id`, `is_lead`)
 
 5. **`chat_activity_ws_service` (`activity_schema`)**
    - `activities`: история изменений сделок и задач (кто и что изменил)
@@ -72,10 +74,12 @@
 - **Все сделки** (`/deals/all`): единый список сделок со всех воронок с акцентом на дедлайны, просрочки и статусы
 - **Карточка сделки** (модалка или страница `/deals/:id`): основные + настраиваемые поля, привязанные Клиент/Организация, компактная вкладка **Истории**, встроенный **Чат сделки**, список задач по сделке
 - **Клиенты и Организации** (`/contacts`, `/companies`): списки, поиск, карточки с полными реквизитами, проверка дублей, кнопка обезличивания по 152-ФЗ
-- **Задачи** (раскрывающийся пункт меню в сайдбаре):
-  - **Мои задачи** (`/tasks/my`)
-  - **Общие задачи** (`/tasks/boards` и `/tasks/boards/:id` — список досок и канбан доски с настройкой участников)
-  - **Создать задачу** (`/tasks/new`)
-  - Внутри карточки задачи — детали, привязка к сделке/роли, кнопка «Взять в работу» и **Чат задачи**
+- **Задачи** (раскрывающийся пункт меню в сайдбаре с 5 подвкладками):
+  - **Мои задачи** (`/tasks/my`) — плавно сворачиваемые категории (*Просроченные*, *На сегодня*, *На этой неделе*, *Позже и без срока*, *Задачи на роль*, *Порученные мной*, *Завершённые недавно*) и автоматический **Канбан-вид** с выделением просроченных; в карточках — кнопка перехода на доску, постановщик и аватарки всех исполнителей
+  - **Доски** (`/tasks/boards` и `/tasks/boards/:id`) — «Мои доски» и «Открытые доски» (вступление в 1 клик) с SVG-превью каждой доски, добавление/переименование/удаление и перетаскивание колонок прямо на доске, быстрое добавление задач в колонке, теги, чекбокс завершения, кнопка назад и крошки `Задачи / Доски / <Доска>`, настройки по шестерёнке
+  - **Сотрудники** (`/tasks/employees`) — доступно по правам просмотра отдела/дочерних/всех; дерево сотрудников с индикаторами загрузки, их персональная доска (Канбан ↔ Список) и видимые командные доски
+  - **Создать доску** (`/tasks/boards/new`) — вкладка создания новой публичной/закрытой доски (по праву `boards.create` / `boards.work`)
+  - **Создать задачу** (`/tasks/new`) — вкладка создания новой задачи с соисполнителями, тегами и привязками (по праву `tasks.work_own`)
+  - Внутри карточки задачи — детали, постановщик, соисполнители, теги, ссылка на доску/сделку, кнопка «Взять в работу» и **Чат задачи**
 - **Компания** (`/company`) открывает схему подчинения отделов. Вкладки «Сотрудники» и «Роли» содержат поиск, назначения и настройки. Приглашение доступно из шапки раздела.
 - **Мессенджер** открывается одним пунктом главного меню (`/messenger`). Внутри можно переключаться между личными диалогами, группами, чатами сделок и задач (`/messenger/:section`).

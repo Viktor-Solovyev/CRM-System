@@ -17,7 +17,8 @@ PERMISSION_IMPLICATIONS: Dict[str, Tuple[str, ...]] = {
     "tasks.work_subdepartments": ("tasks.work_own", "tasks.view_subdepartments"),
     "tasks.work_department": ("tasks.work_own", "tasks.view_department"),
     "tasks.view_all": ("tasks.view_subdepartments", "tasks.view_department"),
-    "boards.work": ("boards.view",),
+    "boards.work": ("boards.create", "boards.view"),
+    "boards.create": ("boards.view",),
     "pipelines.work": ("pipelines.view",),
     "deals.work_all": (
         "deals.work_subdepartments",

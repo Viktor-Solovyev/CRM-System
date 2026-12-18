@@ -6,8 +6,8 @@ export function crmFixture() {
   ];
   const permission = { "deals.view": true, "deals.edit": true, "contacts.view": true, "contacts.edit": true, "tasks.view": true, "tasks.create": true };
   const basicPermissions = { "tasks.work_own": true, "boards.view": true, "pipelines.view": true, "deals.work_own": true, "contacts.view": true };
-  const admin = { user_id: "admin", full_name: "Демо Администратор", email: "admin@demo.example", is_active: true, permissions: { "*": true }, role_ids: ["manager"], roles: [], departments: [] };
-  const staff = { user_id: "staff", full_name: "Демо Менеджер", email: "staff@demo.example", is_active: true, permissions: permission, role_ids: ["manager"], roles: [], departments: [] };
+  const admin = { user_id: "admin", full_name: "Демо Администратор", email: "admin@demo.example", is_active: true, permissions: { "*": true }, role_ids: ["manager"], roles: [{ role_id: "manager", name: "Менеджер" }], departments: [{ department_id: "sales", name: "Продажи" }] };
+  const staff = { user_id: "staff", full_name: "Демо Менеджер", email: "staff@demo.example", is_active: true, permissions: permission, role_ids: ["manager"], roles: [{ role_id: "manager", name: "Менеджер" }], departments: [{ department_id: "sales", name: "Продажи" }] };
   const requiredWorkFields = new Set(["position", "roles", "departments"]);
   const data = {
     users: [admin, staff],
@@ -39,13 +39,16 @@ export function crmFixture() {
       email: "contact@demo.example", company_id: "company-1", company_name: "Маяк", extra_phone: "+70001110000", pdn_consent: true,
     }],
     boards: [{
-      board_id: "board-1", name: "Продажи · задачи", scope_type: "team", creator_id: "admin",
-      member_ids: ["admin", "staff"], columns: defaultColumns,
+      board_id: "board-1", name: "Продажи · задачи", scope_type: "team", visibility: "public", accent_color: "#2563eb",
+      creator_id: "admin", member_ids: ["admin", "staff"],
+      members: [{ user_id: "admin", board_role: "owner" }, { user_id: "staff", board_role: "member" }],
+      columns: defaultColumns,
     }],
+    boardInvites: [],
     tasks: [
       { task_id: "task-1", title: "Собрать смету", board_id: "board-1", column_id: "open", status: "open", priority: "Средний",
-        assignee_user_id: "admin", creator_id: "admin", deadline_at: "2001-01-01T00:00:00Z", deal_id: "deal-1" },
-      { task_id: "task-role", title: "Задача менеджера", status: "open", assignee_role_id: "manager", creator_id: "staff", priority: "Средний" },
+        assignee_user_id: "admin", assignee_ids: ["admin"], creator_id: "admin", deadline_at: "2001-01-01T00:00:00Z", deal_id: "deal-1" },
+      { task_id: "task-role", title: "Задача менеджера", status: "open", assignee_role_id: "manager", creator_id: "staff", priority: "Средний", assignee_ids: [] },
     ],
     messages: {},
     notifications: [],
@@ -324,24 +327,219 @@ export function crmFixture() {
       return response(record);
     }
 
-    if (path === "/api/boards" && method === "POST") {
-      const board = { ...body, board_id: `board-${++number}`, creator_id: user.user_id, columns: defaultColumns };
-      data.boards.push(board);
-      return response(board, 201);
+    const decorateBoard = (board) => {
+      const members = board.members || (board.member_ids || []).map((uid) => ({
+        user_id: uid,
+        board_role: uid === board.creator_id ? "owner" : "member",
+      }));
+      const memberIds = members.map((m) => m.user_id);
+      const isMember = memberIds.includes(user.user_id) || board.creator_id === user.user_id;
+      const visibility = board.visibility || "public";
+      const boardTasks = data.tasks.filter((t) => t.board_id === board.board_id);
+      const overdueCount = boardTasks.filter((t) => t.status !== "done" && t.deadline_at && new Date(t.deadline_at) < new Date()).length;
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 204"><rect width="360" height="204" rx="12" fill="#1b1f22"/><rect width="360" height="5" fill="${board.accent_color || "#2563eb"}"/><text x="16" y="28" fill="#e4e7e5" font-size="13">${board.name}</text></svg>`;
+      return {
+        ...board,
+        visibility,
+        accent_color: board.accent_color || "#2563eb",
+        members,
+        member_ids: memberIds,
+        member_count: memberIds.length,
+        is_member: isMember,
+        my_board_role: members.find((m) => m.user_id === user.user_id)?.board_role || (board.creator_id === user.user_id ? "owner" : null),
+        can_manage: Boolean(user.permissions?.["*"] || board.creator_id === user.user_id || user.permissions?.["boards.work"]),
+        can_invite: Boolean(user.permissions?.["*"] || board.creator_id === user.user_id || user.permissions?.["boards.work"]),
+        can_join: visibility === "public" && !isMember,
+        task_count: boardTasks.length,
+        overdue_count: overdueCount,
+        preview_data_uri: `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`,
+      };
+    };
+    const decorateTask = (task) => {
+      const board = task.board_id ? data.boards.find((b) => b.board_id === task.board_id) : null;
+      const col = board?.columns?.find((c) => c.column_id === task.column_id);
+      const ids = Array.isArray(task.assignee_ids) ? task.assignee_ids : (task.assignee_user_id ? [task.assignee_user_id] : []);
+      return {
+        ...task,
+        assignee_ids: ids,
+        board_name: board?.name || null,
+        board_accent_color: board?.accent_color || null,
+        column_name: col?.name || null,
+      };
+    };
+
+    if (path === "/api/boards/invites/my") {
+      const pending = data.boardInvites.filter((inv) => inv.user_id === user.user_id && inv.status === "pending");
+      return response({ items: pending });
     }
-    if (path === "/api/boards") return collection(data.boards, q);
-    const members = match(path, /^\/api\/boards\/([^/]+)\/members$/);
+    const respondInvite = match(path, /^\/api\/boards\/invites\/([^/]+)\/respond$/);
+    if (respondInvite && method === "POST") {
+      const inv = data.boardInvites.find((i) => i.invite_id === respondInvite[1]);
+      if (!inv) return none();
+      inv.status = body.action === "accept" ? "accepted" : "declined";
+      if (body.action === "accept") {
+        const board = data.boards.find((b) => b.board_id === inv.board_id);
+        if (board) {
+          board.member_ids = [...new Set([...(board.member_ids || []), user.user_id])];
+          board.members = [...(board.members || []), { user_id: user.user_id, board_role: inv.board_role || "member" }];
+        }
+      }
+      return response({ status: inv.status, board_id: inv.board_id });
+    }
+    if (path === "/api/boards" && method === "POST") {
+      const cols = (body.columns || ["К выполнению", "В работе", "Готово"]).map((name, i) => ({
+        column_id: `col-${++number}-${i}`,
+        name,
+        status_code: name === "Готово" ? "done" : (name === "В работе" ? "in_progress" : (name === "На проверке" ? "review" : "open")),
+      }));
+      const memberIds = [...new Set([...(body.member_ids || []), user.user_id])];
+      const board = {
+        ...body,
+        board_id: `board-${++number}`,
+        visibility: body.visibility || "public",
+        accent_color: body.accent_color || "#2563eb",
+        creator_id: user.user_id,
+        member_ids: memberIds,
+        members: memberIds.map((uid) => ({ user_id: uid, board_role: uid === user.user_id ? "owner" : "member" })),
+        columns: cols,
+      };
+      data.boards.push(board);
+      return response(decorateBoard(board), 201);
+    }
+    if (path === "/api/boards") {
+      const visible = data.boards.filter((b) => user.permissions?.["*"] || b.visibility !== "private" || b.creator_id === user.user_id || b.member_ids?.includes(user.user_id));
+      return collection(visible.map(decorateBoard), q);
+    }
+    const boardJoin = match(path, /^\/api\/boards\/([^/]+)\/join$/);
+    if (boardJoin && method === "POST") {
+      const board = data.boards.find((b) => b.board_id === boardJoin[1]);
+      if (!board) return none();
+      if (board.visibility === "private" && !user.permissions?.["*"]) return none(403, "Закрытая доска");
+      board.member_ids = [...new Set([...(board.member_ids || []), user.user_id])];
+      board.members = [...(board.members || []), { user_id: user.user_id, board_role: "member" }];
+      return response({ status: "joined", board_id: board.board_id });
+    }
+    const boardInvites = match(path, /^\/api\/boards\/([^/]+)\/invites$/);
+    if (boardInvites) {
+      const board = data.boards.find((b) => b.board_id === boardInvites[1]);
+      if (!board) return none();
+      if (method === "GET") return response({ items: data.boardInvites.filter((i) => i.board_id === board.board_id) });
+      const inv = {
+        invite_id: `inv-${++number}`,
+        board_id: board.board_id,
+        board_name: board.name,
+        accent_color: board.accent_color || "#2563eb",
+        user_id: body.user_id,
+        invited_by: user.user_id,
+        board_role: body.board_role || "member",
+        status: "pending",
+      };
+      data.boardInvites.push(inv);
+      return response(inv, 201);
+    }
+    const members = match(path, /^\/api\/boards\/([^/]+)\/members(?:\/([^/]+))?$/);
     if (members) {
       const board = data.boards.find((item) => item.board_id === members[1]);
-      return board ? response(Object.assign(board, body)) : none();
+      if (!board) return none();
+      if (method === "DELETE" && members[2]) {
+        board.member_ids = (board.member_ids || []).filter((uid) => uid !== members[2]);
+        board.members = (board.members || []).filter((m) => m.user_id !== members[2]);
+        return response({ status: "removed" });
+      }
+      return response(decorateBoard(Object.assign(board, body)));
+    }
+    const colAdd = match(path, /^\/api\/boards\/([^/]+)\/columns$/);
+    if (colAdd && method === "POST") {
+      const board = data.boards.find((b) => b.board_id === colAdd[1]);
+      if (!board) return none();
+      const col = { column_id: `col-${++number}`, name: body.name, status_code: null };
+      board.columns = [...board.columns, col];
+      return response(col, 201);
+    }
+    const colReorder = match(path, /^\/api\/boards\/([^/]+)\/columns\/reorder$/);
+    if (colReorder && method === "PATCH") {
+      const board = data.boards.find((b) => b.board_id === colReorder[1]);
+      if (!board) return none();
+      board.columns = body.column_ids.map((cid) => board.columns.find((c) => c.column_id === cid)).filter(Boolean);
+      return response({ items: board.columns });
+    }
+    const colItem = match(path, /^\/api\/boards\/([^/]+)\/columns\/([^/]+)$/);
+    if (colItem) {
+      const board = data.boards.find((b) => b.board_id === colItem[1]);
+      if (!board) return none();
+      if (method === "PATCH") {
+        const col = board.columns.find((c) => c.column_id === colItem[2]);
+        if (col) col.name = body.name;
+        return response(col);
+      }
+      if (method === "DELETE") {
+        const fallback = board.columns.find((c) => c.column_id !== colItem[2]);
+        data.tasks.forEach((t) => {
+          if (t.board_id === board.board_id && t.column_id === colItem[2] && fallback) t.column_id = fallback.column_id;
+        });
+        board.columns = board.columns.filter((c) => c.column_id !== colItem[2]);
+        return response({ status: "deleted" });
+      }
+    }
+
+    const boardItem = match(path, /^\/api\/boards\/([^/]+)$/);
+    if (boardItem) {
+      const board = data.boards.find((item) => item.board_id === boardItem[1]);
+      if (!board) return none();
+      if (method === "DELETE") {
+        data.boards = data.boards.filter((b) => b !== board);
+        return response({ status: "deleted" });
+      }
+      if (method === "PATCH") {
+        Object.assign(board, body);
+        return response(decorateBoard(board));
+      }
+    }
+
+    if (path === "/api/tasks/employees") {
+      const canSee = Boolean(
+        user.permissions?.["*"] || user.permissions?.["tasks.view_all"]
+        || user.permissions?.["tasks.view_department"] || user.permissions?.["tasks.view_subdepartments"],
+      );
+      if (!canSee) return none(403, "Недостаточно прав");
+      const items = data.users.map((u) => {
+        const ut = data.tasks.filter((t) => t.assignee_user_id === u.user_id || t.taken_by_user_id === u.user_id || t.assignee_ids?.includes(u.user_id));
+        const active = ut.filter((t) => t.status !== "done");
+        const overdue = active.filter((t) => t.deadline_at && new Date(t.deadline_at) < new Date());
+        return { ...u, active_count: active.length, overdue_count: overdue.length, in_progress_count: ut.filter((t) => t.status === "in_progress").length };
+      });
+      return response({ departments: data.departments, items });
+    }
+    const empDetail = match(path, /^\/api\/tasks\/employees\/([^/]+)$/);
+    if (empDetail) {
+      const tid = empDetail[1];
+      const ut = data.tasks.filter((t) => {
+        const matched = t.assignee_user_id === tid || t.taken_by_user_id === tid || t.assignee_ids?.includes(tid);
+        if (!matched) return false;
+        const board = t.board_id ? data.boards.find((b) => b.board_id === t.board_id) : null;
+        if (board?.visibility === "private" && !user.permissions?.["*"] && !board.member_ids?.includes(user.user_id)) return false;
+        return true;
+      });
+      const ub = data.boards.filter((b) => {
+        if (b.creator_id !== tid && !b.member_ids?.includes(tid)) return false;
+        if (b.visibility === "private" && !user.permissions?.["*"] && !b.member_ids?.includes(user.user_id)) return false;
+        return true;
+      });
+      return response({ user_id: tid, tasks: ut.map(decorateTask), boards: ub.map(decorateBoard) });
     }
 
     if (path === "/api/tasks") {
       if (method === "POST") {
-        const task = { ...body, task_id: `task-${++number}`, status: "open", creator_id: user.user_id };
-        if (task.board_id) task.column_id = defaultColumns[0].column_id;
+        const task = {
+          ...body,
+          task_id: `task-${++number}`,
+          status: body.status || "open",
+          creator_id: user.user_id,
+          assignee_ids: body.assignee_ids || (body.assignee_user_id ? [body.assignee_user_id] : []),
+        };
+        if (task.board_id && !task.column_id) task.column_id = defaultColumns[0].column_id;
         data.tasks.push(task);
-        return response(task, 201);
+        return response(decorateTask(task), 201);
       }
       const tasks = data.tasks.filter((task) => {
         if (q.get("q") && !task.title.toLowerCase().includes(q.get("q").toLowerCase())) return false;
@@ -350,9 +548,9 @@ export function crmFixture() {
         if (q.get("scope") === "all") return true;
         if (q.get("scope") === "role") return task.assignee_role_id && !task.taken_by_user_id && user.role_ids.includes(task.assignee_role_id);
         if (q.get("scope") === "created") return task.creator_id === user.user_id;
-        return task.assignee_user_id === user.user_id || task.taken_by_user_id === user.user_id;
+        return task.assignee_user_id === user.user_id || task.taken_by_user_id === user.user_id || task.assignee_ids?.includes(user.user_id);
       });
-      return collection(tasks, q);
+      return collection(tasks.map(decorateTask), q);
     }
     const taskPath = match(path, /^\/api\/tasks\/([^/]+)(?:\/(claim))?$/);
     if (taskPath) {
@@ -363,11 +561,14 @@ export function crmFixture() {
         Object.assign(task, { taken_by_user_id: user.user_id, status: "in_progress" });
       } else if (method === "PATCH") {
         Object.assign(task, body);
+      } else if (method === "DELETE") {
+        data.tasks = data.tasks.filter((t) => t !== task);
+        return response({ status: "deleted" });
       }
       if (task.board_id && (taskPath[2] || body?.status)) {
         task.column_id = body?.column_id || defaultColumns.find((column) => column.status_code === task.status)?.column_id;
       }
-      return response(task);
+      return response(decorateTask(task));
     }
 
     const chat = match(path, /^\/api\/chats\/(deal|task)\/([^/]+)\/messages$/);

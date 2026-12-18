@@ -348,6 +348,26 @@ async def _kafka_consumer_loop() -> None:
                         await manager.send_to_room(f"pipeline:{pid}", {"type": "deal_event", "event": event})
                 elif entity_type == "task":
                     await manager.send_to_room(f"task:{entity_id}", {"type": "task_event", "event": event})
+                    bid = payload.get("board_id")
+                    if bid:
+                        await manager.send_to_room(f"board:{bid}", {"type": "board_event", "event": event})
+                elif entity_type == "board" and event_type == "board_invite_created":
+                    target_uid = payload.get("target_user_id")
+                    board_name = payload.get("board_name") or "доску"
+                    actor_name = payload.get("actor_name") or "Коллега"
+                    if target_uid:
+                        nid = str(uuid.uuid4())
+                        ntitle = f"{actor_name} пригласил вас на доску «{board_name}»"[:255]
+                        npayload = {"entity_type": "board", "entity_id": str(entity_id)}
+                        await database.execute(
+                            """INSERT INTO activity_schema.notifications (notification_id, user_id, kind, title, payload)
+                               VALUES (:nid, :uid, 'board_invite', :title, CAST(:payload AS jsonb))""",
+                            {"nid": nid, "uid": str(target_uid), "title": ntitle, "payload": json.dumps(npayload)},
+                        )
+                        await manager.send_to_user(
+                            str(target_uid),
+                            {"type": "notification", "notification_id": nid, "title": ntitle, "payload": npayload},
+                        )
                 elif event_type == "user_deactivated":
                     await manager.close_user(str(entity_id))
         except asyncio.CancelledError:

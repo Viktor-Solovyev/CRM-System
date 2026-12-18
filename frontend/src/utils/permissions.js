@@ -10,7 +10,8 @@ export const PERMISSION_IMPLICATIONS = {
   "tasks.work_subdepartments": ["tasks.work_own", "tasks.view_subdepartments"],
   "tasks.work_department": ["tasks.work_own", "tasks.view_department"],
   "tasks.view_all": ["tasks.view_subdepartments", "tasks.view_department"],
-  "boards.work": ["boards.view"],
+  "boards.work": ["boards.create", "boards.view"],
+  "boards.create": ["boards.view"],
   "pipelines.work": ["pipelines.view"],
   "deals.work_all": [
     "deals.work_subdepartments",
@@ -77,11 +78,16 @@ export const PERMISSION_SECTIONS = [
     id: "boards",
     title: "Доски задач",
     items: [
-      { key: "boards.view", label: "Просмотр досок задач" },
+      { key: "boards.view", label: "Просмотр открытых досок" },
+      {
+        key: "boards.create",
+        label: "Создание досок задач",
+        help: "Включает создание открытых и закрытых досок, настройку колонок, приглашение участников и удаление своих досок.",
+      },
       {
         key: "boards.work",
-        label: "Работа с досками задач",
-        help: "Включает добавление, настройку участников и удаление досок задач.",
+        label: "Управление всеми открытыми досками",
+        help: "Полное управление любыми открытыми досками компании. Полный доступ также открывает все закрытые доски.",
       },
     ],
   },

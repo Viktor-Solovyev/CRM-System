@@ -70,6 +70,7 @@ ROLE_PRESETS = [
             "tasks.work_subdepartments": True,
             "tasks.assign_other_departments": True,
             "boards.view": True,
+            "boards.create": True,
             "boards.work": True,
             "pipelines.view": True,
             "pipelines.work": True,
