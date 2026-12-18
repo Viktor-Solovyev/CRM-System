@@ -38,6 +38,7 @@ from .profile_fields import PUBLIC_PROFILE_FIELDS, REQUIRED_WORK_PROFILE_FIELDS,
 
 SCHEMA_PATH = Path(__file__).parent / "schema.sql"
 MAX_FAILED_ATTEMPTS = 5
+DELETED_USER_RETENTION = timedelta(days=7)
 LOCK_DURATION_MINUTES = 10
 MAX_AVATAR_LEN = 450_000
 ALLOWED_AVATAR_PREFIXES = ("data:image/png;base64,", "data:image/jpeg;base64,", "data:image/webp;base64,")
@@ -102,14 +103,13 @@ ROLE_PRESETS = [
 config = load_config(require_pepper=True)
 database = create_database(config.database_url)
 kafka = KafkaProducerClient(config.kafka_bootstrap_servers)
-_outbox_task: Optional[asyncio.Task] = None
 
 
 async def _load_user_context(user_id: str, *, include_inactive: bool = False) -> Optional[Dict[str, Any]]:
     user_row = await database.fetch_one(
         """SELECT user_id, email, full_name, avatar, is_active, token_version
            FROM auth_schema.users
-           WHERE user_id = :uid""",
+           WHERE user_id = :uid AND deleted_at IS NULL""",
         {"uid": user_id},
     )
     if not user_row or (not include_inactive and not user_row["is_active"]):
@@ -347,19 +347,39 @@ async def _outbox_relay_loop() -> None:
         await asyncio.sleep(5)
 
 
+async def _purge_deleted_users() -> None:
+    await database.execute(
+        """DELETE FROM auth_schema.users
+           WHERE deleted_at IS NOT NULL AND deleted_at <= now() - CAST(:retention AS interval)""",
+        {"retention": DELETED_USER_RETENTION},
+    )
+
+
+async def _deleted_users_cleanup_loop() -> None:
+    while True:
+        await asyncio.sleep(60)
+        try:
+            await _purge_deleted_users()
+        except Exception as exc:
+            print(f"[auth_service] Deleted users cleanup error: {exc}")
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    global _outbox_task
     await database.connect()
     await apply_schema_file(database, SCHEMA_PATH)
+    await _purge_deleted_users()
     await _seed_defaults()
     await kafka.start()
-    _outbox_task = asyncio.create_task(_outbox_relay_loop())
-    yield
-    if _outbox_task:
-        _outbox_task.cancel()
-    await kafka.stop()
-    await database.disconnect()
+    tasks = [asyncio.create_task(_outbox_relay_loop()), asyncio.create_task(_deleted_users_cleanup_loop())]
+    try:
+        yield
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        await kafka.stop()
+        await database.disconnect()
 
 
 app = FastAPI(
@@ -460,7 +480,7 @@ async def login(body: LoginRequest):
         """SELECT user_id, email, full_name, password_hash, is_active,
                   token_version, failed_login_attempts, locked_until
            FROM auth_schema.users
-           WHERE LOWER(email) = :email""",
+           WHERE LOWER(email) = :email AND deleted_at IS NULL""",
         {"email": email_norm},
     )
     if not user:
@@ -711,7 +731,8 @@ async def accept_invite(token: str, body: InviteAcceptRequest):
 @app.get("/api/users")
 async def list_users(current_user: CurrentUser = Depends(get_current_user)):
     rows = await database.fetch_all(
-        "SELECT user_id, email, full_name, avatar, is_active, created_at FROM auth_schema.users ORDER BY full_name"
+        """SELECT user_id, email, full_name, avatar, is_active, created_at
+           FROM auth_schema.users WHERE deleted_at IS NULL ORDER BY full_name"""
     )
     items = []
     for row in rows:
@@ -731,6 +752,19 @@ async def list_users(current_user: CurrentUser = Depends(get_current_user)):
                 }
             )
     return {"items": items}
+
+
+@app.get("/api/users/deleted")
+async def list_deleted_users(current_user: CurrentUser = Depends(get_current_user)):
+    require_permission(current_user, "org.manage")
+    rows = await database.fetch_all(
+        """SELECT user_id, full_name, email, deleted_at, deleted_at + CAST(:retention AS interval) AS expires_at
+           FROM auth_schema.users
+           WHERE deleted_at > now() - CAST(:retention AS interval)
+           ORDER BY deleted_at DESC, user_id""",
+        {"retention": DELETED_USER_RETENTION},
+    )
+    return {"items": [dict(row) for row in rows]}
 
 
 async def _load_employee_profile(user_id: str, *, own: bool = False) -> Dict[str, Any]:
@@ -843,32 +877,72 @@ async def get_employee_card(user_id: uuid.UUID, current_user: CurrentUser = Depe
 
 @app.post("/api/users/{user_id}/deactivate")
 async def deactivate_user(user_id: str, current_user: CurrentUser = Depends(get_current_user)):
+    return await _disable_employee(str(user_id), current_user)
+
+
+@app.delete("/api/users/{user_id}")
+async def archive_user(user_id: uuid.UUID, current_user: CurrentUser = Depends(get_current_user)):
+    return await _disable_employee(str(user_id), current_user, archive=True)
+
+
+@app.post("/api/users/{user_id}/restore")
+async def restore_user(user_id: uuid.UUID, current_user: CurrentUser = Depends(get_current_user)):
+    require_permission(current_user, "org.manage")
+    params = {"uid": str(user_id)}
+    async with database.transaction():
+        employee = await database.fetch_one(
+            """UPDATE auth_schema.users
+               SET is_active = TRUE, deleted_at = NULL,
+                   token_version = token_version + 1, failed_login_attempts = 0, locked_until = NULL
+               WHERE user_id = :uid AND deleted_at > clock_timestamp() - CAST(:retention AS interval)
+               RETURNING user_id, is_active""",
+            {**params, "retention": DELETED_USER_RETENTION},
+        )
+        if not employee:
+            raise HTTPException(status_code=404, detail="Сотрудник недоступен для восстановления")
+        await database.execute("DELETE FROM auth_schema.user_roles WHERE user_id = :uid", params)
+        await database.execute("DELETE FROM auth_schema.user_departments WHERE user_id = :uid", params)
+        await database.execute("UPDATE auth_schema.departments SET head_user_id = NULL WHERE head_user_id = :uid", params)
+        await database.execute(
+            """UPDATE auth_schema.company_settings SET director_user_id = NULL, updated_at = now()
+               WHERE director_user_id = :uid""",
+            params,
+        )
+    return {"status": "restored", "user_id": employee["user_id"], "is_active": employee["is_active"]}
+
+
+async def _disable_employee(user_id: str, current_user: CurrentUser, *, archive: bool = False) -> dict[str, Any]:
     require_permission(current_user, "org.manage")
     if user_id == current_user.user_id:
-        raise HTTPException(status_code=400, detail="Нельзя деактивировать самого себя")
-
-    target = await database.fetch_one(
-        "SELECT user_id, full_name, is_active FROM auth_schema.users WHERE user_id = :uid",
-        {"uid": user_id},
-    )
-    if not target:
-        raise HTTPException(status_code=404, detail="Сотрудник не найден")
-    if not target["is_active"]:
-        return {
-            "status": "already_deactivated",
-            "user_id": user_id,
-            "successor_user_id": None,
-            "delivery_status": "skipped",
-            "transfer_status": "already_deactivated",
-        }
+        action = "удалить" if archive else "деактивировать"
+        raise HTTPException(status_code=400, detail=f"Нельзя {action} самого себя")
 
     async with database.transaction():
-        await database.execute(
-            """UPDATE auth_schema.users
-               SET is_active = FALSE, token_version = token_version + 1
-               WHERE user_id = :uid""",
+        target = await database.fetch_one(
+            """SELECT email, full_name, is_active FROM auth_schema.users
+               WHERE user_id = :uid AND deleted_at IS NULL FOR UPDATE""",
             {"uid": user_id},
         )
+        if not target:
+            raise HTTPException(status_code=404, detail="Сотрудник не найден")
+        if archive and target["email"].lower() == FIRST_ADMIN_EMAIL:
+            raise HTTPException(status_code=400, detail="Нельзя удалить системного администратора")
+        was_active = target["is_active"]
+        status = "deleted" if archive else "deactivated" if was_active else "already_deactivated"
+        if not was_active and not archive:
+            return {"status": status, "user_id": user_id, "successor_user_id": None,
+                    "delivery_status": "skipped", "transfer_status": "already_deactivated"}
+
+        await database.execute(
+            """UPDATE auth_schema.users
+               SET is_active = FALSE, token_version = token_version + 1,
+                   deleted_at = CASE WHEN :archive THEN clock_timestamp() ELSE NULL END
+               WHERE user_id = :uid""",
+            {"uid": user_id, "archive": archive},
+        )
+        if not was_active:
+            return {"status": status, "user_id": user_id, "successor_user_id": None,
+                    "delivery_status": "skipped", "transfer_status": "already_deactivated"}
 
         dept_rows = await database.fetch_all(
             "SELECT department_id, parent_id, head_user_id FROM auth_schema.departments"
@@ -934,7 +1008,7 @@ async def deactivate_user(user_id: str, current_user: CurrentUser = Depends(get_
         )
 
     return {
-        "status": "deactivated",
+        "status": status,
         "user_id": user_id,
         "successor_user_id": successor_id,
         "event_id": event["event_id"],
@@ -1110,7 +1184,10 @@ async def list_roles(current_user: CurrentUser = Depends(get_current_user)):
     rows = await database.fetch_all(
         "SELECT role_id, name, description, is_system, permissions, created_at FROM auth_schema.roles ORDER BY is_system DESC, created_at ASC, role_id ASC"
     )
-    ur_rows = await database.fetch_all("SELECT role_id, user_id FROM auth_schema.user_roles")
+    ur_rows = await database.fetch_all(
+        """SELECT ur.role_id, ur.user_id FROM auth_schema.user_roles ur
+           JOIN auth_schema.users u ON u.user_id = ur.user_id WHERE u.deleted_at IS NULL"""
+    )
     dr_rows = await database.fetch_all("SELECT role_id, department_id FROM auth_schema.department_roles")
     users_by_role: Dict[str, List[str]] = {}
     depts_by_role: Dict[str, List[str]] = {}
@@ -1186,11 +1263,17 @@ async def update_role_assignments(
     user_ids = list(dict.fromkeys(uid for uid in body.user_ids if uid))
     dept_ids = list(dict.fromkeys(did for did in body.department_ids if did))
     async with database.transaction():
-        await database.execute("DELETE FROM auth_schema.user_roles WHERE role_id = :rid", {"rid": role_id})
+        await database.execute(
+            """DELETE FROM auth_schema.user_roles ur USING auth_schema.users u
+               WHERE ur.role_id = :rid AND u.user_id = ur.user_id AND u.deleted_at IS NULL""",
+            {"rid": role_id},
+        )
         await database.execute("DELETE FROM auth_schema.department_roles WHERE role_id = :rid", {"rid": role_id})
         for uid in user_ids:
             await database.execute(
-                "INSERT INTO auth_schema.user_roles (user_id, role_id) VALUES (:uid, :rid) ON CONFLICT DO NOTHING",
+                """INSERT INTO auth_schema.user_roles (user_id, role_id)
+                   SELECT user_id, :rid FROM auth_schema.users
+                   WHERE user_id = :uid AND deleted_at IS NULL ON CONFLICT DO NOTHING""",
                 {"uid": uid, "rid": role_id},
             )
         for did in dept_ids:

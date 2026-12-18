@@ -20,6 +20,7 @@ ALTER TABLE auth_schema.users ADD COLUMN IF NOT EXISTS about VARCHAR(1000) NOT N
 ALTER TABLE auth_schema.users ADD COLUMN IF NOT EXISTS share_birth_date BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE auth_schema.users ADD COLUMN IF NOT EXISTS profile_data JSONB NOT NULL DEFAULT '{}'::jsonb;
 ALTER TABLE auth_schema.users ADD COLUMN IF NOT EXISTS profile_fields JSONB;
+ALTER TABLE auth_schema.users ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
 
 CREATE TABLE IF NOT EXISTS auth_schema.departments (
     department_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -97,5 +98,6 @@ ALTER TABLE auth_schema.invites ALTER COLUMN email DROP NOT NULL;
 ALTER TABLE auth_schema.invites ADD COLUMN IF NOT EXISTS delivery_channel VARCHAR(10) NOT NULL DEFAULT 'link';
 
 CREATE INDEX IF NOT EXISTS idx_auth_users_email_lower ON auth_schema.users (LOWER(email));
+CREATE INDEX IF NOT EXISTS idx_auth_users_deleted_at ON auth_schema.users (deleted_at) WHERE deleted_at IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_auth_invites_token ON auth_schema.invites (token);
 CREATE INDEX IF NOT EXISTS idx_auth_outbox_pending ON auth_schema.outbox_events (created_at ASC) WHERE status = 'pending';
