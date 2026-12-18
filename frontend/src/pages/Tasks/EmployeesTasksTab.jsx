@@ -3,6 +3,7 @@ import { api, can } from "../../api/client";
 import Avatar from "../../components/Avatar/Avatar";
 import Icon from "../../components/Icon/Icon";
 import RequestState from "../../components/RequestState/RequestState";
+import SearchInput from "../../components/SearchInput/SearchInput";
 import { useApiResource } from "../../hooks/useApiResource";
 import { useSubmit } from "../../hooks/useSubmit";
 import {
@@ -102,10 +103,8 @@ export default function EmployeesTasksTab({
       <RequestState request={employeesRequest} />
       <div className="employees-workspace">
         <aside className="employees-tree-panel" aria-label="Сотрудники и отделы">
-          <input
-            type="search"
-            className="input"
-            placeholder="Поиск сотрудника…"
+          <SearchInput
+            aria-label="Поиск сотрудника"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
           />

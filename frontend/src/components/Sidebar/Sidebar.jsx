@@ -122,7 +122,7 @@ export default function Sidebar({
                 {!pipelines.length && <NavItem sub label="Открыть воронки" onClick={() => onNavigate("deals")} />}
               </NavGroup>
             )}
-            <NavItem active={currentRoute === "all-deals"} label="Все сделки" icon={<Icon name="list" />}
+            <NavItem active={currentRoute === "all-deals"} label="Сделки" icon={<Icon name="list" />}
               onClick={() => onNavigate("all-deals")} collapsed={collapsed} />
           </>
         )}

@@ -7,6 +7,11 @@ const PATHS = {
     </>
   ),
   list: <path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01" />,
+  grid: <path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z" />,
+  filter: <path d="M4 6h16l-6 7v4l-4 2v-6L4 6Z" />,
+  sort: <path d="m8 9 4-4 4 4m-8 6 4 4 4-4" />,
+  arrowUp: <path d="M12 19V5m-5 5 5-5 5 5" />,
+  arrowDown: <path d="M12 5v14m-5-5 5 5 5-5" />,
   tasks: (
     <>
       <path d="M9 6h11M9 12h11M9 18h11" />

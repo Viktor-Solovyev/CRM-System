@@ -6,6 +6,7 @@ import KanbanBoard from "../../components/KanbanBoard/KanbanBoard";
 import Modal from "../../components/Modal/Modal";
 import Pagination from "../../components/Pagination/Pagination";
 import RequestState from "../../components/RequestState/RequestState";
+import SortableHeader from "../../components/SortableHeader/SortableHeader";
 import { useApiResource } from "../../hooks/useApiResource";
 import { usePagedCollection } from "../../hooks/usePagedCollection";
 import { useSubmit } from "../../hooks/useSubmit";
@@ -16,6 +17,11 @@ import DealForm from "./DealForm";
 import { canCreateDeal, canEditDeal, moveDeal } from "./dealApi";
 
 import PipelineSettings, { NewPipeline } from "./PipelineSettings";
+
+const LIST_COLUMNS = [
+  ["title", "Сделка"], ["stage", "Стадия"], ["amount", "Сумма"],
+  ["deadline", "Дедлайн"], ["owner", "Ответственный"],
+];
 
 function columnAmounts(items) {
   const byCurrency = new Map();
@@ -34,12 +40,18 @@ export default function DealsBoard({
   const [create, setCreate] = useState(null);
   const [openNewPipeline, setOpenNewPipeline] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  const [sort, setSort] = useState(null);
   const activePipeline = pipelines.find((item) => item.pipeline_id === selectedPipelineId) || pipelines[0];
   const pipelineId = activePipeline?.pipeline_id;
   const canCreate = canCreateDeal(currentUser);
   const canManage = can(currentUser, "pipelines.work");
   const orgScope = useApiResource("/api/org/scope").data;
-  const deals = usePagedCollection(pipelineId ? `/api/deals?pipeline_id=${encodeURIComponent(pipelineId)}` : null, revision);
+  const dealParams = new URLSearchParams({ pipeline_id: pipelineId || "" });
+  if (viewMode === "list" && sort) {
+    dealParams.set("sort_by", sort.column);
+    dealParams.set("sort_dir", sort.direction);
+  }
+  const deals = usePagedCollection(pipelineId ? `/api/deals?${dealParams}` : null, revision);
   const users = useApiResource(pipelineId ? "/api/users" : null).data?.items || [];
   const companies = useApiResource(pipelineId && can(currentUser, "contacts.view") ? "/api/companies?limit=100" : null).data?.items || [];
   const change = useSubmit();
@@ -108,7 +120,16 @@ export default function DealsBoard({
       ) : (
         <div className="panel app-table">
           <table className="data-table">
-            <thead><tr><th>Сделка</th><th>Стадия</th><th>Сумма</th><th>Дедлайн</th><th>Ответственный</th></tr></thead>
+            <thead>
+              <tr>
+                {LIST_COLUMNS.map(([key, label]) => (
+                  <SortableHeader key={key} column={key} sortBy={sort?.column} direction={sort?.direction}
+                    onSort={(column, direction) => setSort({ column, direction })}>
+                    {label}
+                  </SortableHeader>
+                ))}
+              </tr>
+            </thead>
             <tbody>
               {deals.items.map((item) => (
                 <tr key={item.deal_id}>
@@ -116,7 +137,7 @@ export default function DealsBoard({
                     <button className="link-btn row-title" onClick={() => onOpenDeal(item)}>{item.title}</button>
                     {item.subject && <div className="muted">{item.subject}</div>}
                   </td>
-                  <td><span className="badge">{item.stage_name}</span></td>
+                  <td>{item.stage_name}</td>
                   <td className="mono">{formatMoney(item.amount, item.currency)}</td>
                   <td>{item.deadline_at ? <span className={`badge ${isOverdue(item.deadline_at, Boolean(item.closed_at)) ? "badge-danger" : ""}`}>{formatDay(item.deadline_at)}</span> : "—"}</td>
                   <td>{owners[item.owner_id] ? <EmployeeLink user={owners[item.owner_id]} variant="name" /> : "—"}</td>

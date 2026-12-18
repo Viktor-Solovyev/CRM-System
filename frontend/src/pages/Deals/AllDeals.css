@@ -1,0 +1,23 @@
+.collection-toolbar .deal-filter-active {
+  color: var(--accent-text);
+  border-color: var(--accent);
+}
+.deal-card-sort { width: 190px; max-width: 100%; }
+.deal-card-amount { color: var(--accent-text); font-size: 20px; font-weight: 600; }
+.deal-card-overdue { color: var(--danger); }
+
+.deal-list-table { overflow-x: auto; }
+.deal-list-table thead th {
+  border-bottom-color: var(--line-strong);
+  background: color-mix(in srgb, var(--surface-2) 95%, var(--accent));
+}
+
+.deal-filter-form { gap: 18px; }
+.deal-filter-form .field { min-width: 0; }
+.deal-filter-check { display: flex; align-items: center; gap: 8px; width: fit-content; }
+.deal-filter-footer { display: grid; gap: 8px; width: 100%; }
+.deal-filter-actions .btn:first-child { margin-right: auto; }
+
+@media (max-width: 560px) {
+  .deal-filter-form .field-pair { grid-template-columns: minmax(0, 1fr); }
+}

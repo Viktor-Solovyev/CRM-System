@@ -1,10 +1,15 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api } from "../../api/client";
 import { EmployeeLink } from "../Profile/EmployeeCard";
 import ConfirmAction from "../../components/Modal/ConfirmAction";
 import Modal from "../../components/Modal/Modal";
 import RequestState from "../../components/RequestState/RequestState";
+import SearchInput from "../../components/SearchInput/SearchInput";
+import SortableHeader from "../../components/SortableHeader/SortableHeader";
 import { useApiResource } from "../../hooks/useApiResource";
+import { useSubmit } from "../../hooks/useSubmit";
+import { formatDateTime } from "../../utils/format";
+import { toast } from "../../utils/toast";
 import CompanyStructure from "./CompanyStructure";
 import DepartmentWizard from "./DepartmentWizard";
 import InviteEmployee from "./InviteEmployee";
@@ -15,14 +20,82 @@ import UserAssignments from "./UserAssignments";
 import "./Company.css";
 
 const TABS = [["structure", "Структура компании"], ["employees", "Сотрудники"], ["roles", "Роли"]];
+const employeeRoles = (user) => user.roles?.map((role) => role.name).join(", ");
+const employeeDepartments = (user) => user.departments?.map((department) => department.name).join(", ");
+const employeeStatus = (user) => user.is_active ? "Активен" : "Деактивирован";
+const EMPLOYEE_COLUMNS = [
+  ["Сотрудник", (user) => user.full_name],
+  ["Роли", employeeRoles],
+  ["Отделы", employeeDepartments],
+  ["Статус", employeeStatus],
+];
+const compareEmployeeText = new Intl.Collator("ru", { sensitivity: "base" }).compare;
+const ARCHIVE_COLUMNS = [["full_name", "Сотрудник"], ["deleted_at", "Удалён"], ["expires_at", "Окончательное удаление"]];
 
 function handoverMessage(result, names) {
-  if (result.status === "already_deactivated") return "Сотрудник уже был деактивирован.";
   if (!result.successor_user_id) return "Преемник не найден. Проверьте открытые сделки и задачи сотрудника.";
   const successor = names[result.successor_user_id] || "руководитель";
   if (result.delivery_status === "queued") return `Преемник: ${successor}. Передача открытых сделок и задач поставлена в очередь.`;
   if (result.delivery_status === "delivered") return `Преемник: ${successor}. Событие для передачи открытых сделок и задач отправлено.`;
   return `Преемник: ${successor}. Проверьте назначение открытых сделок и задач.`;
+}
+
+function DeletedEmployees({ onChanged }) {
+  const archive = useApiResource("/api/users/deleted");
+  const { pending, error, submit } = useSubmit();
+  const [sort, setSort] = useState(null);
+  useEffect(() => {
+    const timer = window.setInterval(archive.reload, 60_000);
+    return () => window.clearInterval(timer);
+  }, [archive.reload]);
+
+  const employees = archive.data?.items || [];
+  const orderedEmployees = sort ? [...employees].sort((a, b) => {
+    const { column, direction } = sort;
+    const order = column === "full_name" ? compareEmployeeText(a[column], b[column])
+      : Date.parse(a[column]) - Date.parse(b[column]);
+    return direction === "asc" ? order : -order;
+  }) : employees;
+  return (
+    <div className="form-stack">
+      <p className="muted">Сотрудника можно восстановить в течение семи дней. После восстановления роли и отделы нужно назначить заново.</p>
+      {error && <p className="notice notice-error" role="alert">{error}</p>}
+      {employees.length ? (
+        <div className="panel app-table">
+          {archive.error && <RequestState request={archive} />}
+          <table className="data-table">
+            <thead>
+              <tr>
+                {ARCHIVE_COLUMNS.map(([column, label]) => (
+                  <SortableHeader key={column} column={column} sortBy={sort?.column} direction={sort?.direction}
+                    onSort={(key, direction) => setSort({ column: key, direction })}>{label}</SortableHeader>
+                ))}
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {orderedEmployees.map((user) => (
+                <tr key={user.user_id}>
+                  <td>{user.full_name}<div className="muted">{user.email}</div></td>
+                  <td>{formatDateTime(user.deleted_at)}</td>
+                  <td>{formatDateTime(user.expires_at)}</td>
+                  <td>
+                    <button type="button" className="btn btn-sm" disabled={pending}
+                      onClick={() => submit(async () => {
+                        await api(`/api/users/${user.user_id}/restore`, { method: "POST" });
+                        archive.reload();
+                        onChanged();
+                        toast("Сотрудник восстановлен");
+                      })}>Восстановить</button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : <div className="panel panel-pad"><RequestState request={archive} empty="Архив пуст" /></div>}
+    </div>
+  );
 }
 
 export default function Company({
@@ -38,15 +111,16 @@ export default function Company({
   const directorUserId = companyRequest.data?.director_user_id || null;
   const catalogReady = Boolean(departmentsRequest.data && rolesRequest.data);
   const [search, setSearch] = useState("");
+  const [sort, setSort] = useState(null);
   const [inviting, setInviting] = useState(false);
   const [assignmentUser, setAssignmentUser] = useState(null);
   const [companyEditor, setCompanyEditor] = useState(false);
   const [departmentEditor, setDepartmentEditor] = useState(null);
   const [departmentWizard, setDepartmentWizard] = useState(null);
   const [membersDepartmentId, setMembersDepartmentId] = useState(null);
-  const [deactivateUser, setDeactivateUser] = useState(null);
-  const [deactivation, setDeactivation] = useState(null);
+  const [employeeToDelete, setEmployeeToDelete] = useState(null);
   const usersById = Object.fromEntries(users.map((user) => [user.user_id, user.full_name]));
+  const selectedTab = tab === "deleted" ? "employees" : tab;
   const term = search.trim().toLocaleLowerCase("ru");
   const departmentFilterIds = departmentId
     ? new Set(getDepartmentGroups(departmentId, departments, users, directorUserId).allMembers.map((user) => user.user_id))
@@ -55,6 +129,16 @@ export default function Company({
     (!departmentFilterIds || departmentFilterIds.has(user.user_id))
     && `${user.full_name} ${user.email}`.toLocaleLowerCase("ru").includes(term)
   ));
+  if (sort) {
+    const sortValue = EMPLOYEE_COLUMNS[sort.column][1];
+    const direction = sort.direction === "desc" ? -1 : 1;
+    visibleUsers.sort((a, b) => {
+      const first = sortValue(a);
+      const second = sortValue(b);
+      if (!first || !second) return Number(!first) - Number(!second);
+      return direction * compareEmployeeText(first, second);
+    });
+  }
   const activeUsers = users.filter((user) => user.is_active !== false);
   const modalGroup = membersDepartmentId === null
     ? null
@@ -70,8 +154,9 @@ export default function Company({
       </div>
       <nav className="company-tabs" aria-label="Разделы компании">
         {TABS.map(([id, label]) => (
-          <button type="button" className={`tab-pill ${tab === id ? "active" : ""}`} key={id}
-            aria-current={tab === id ? "page" : undefined} onClick={() => { setMembersDepartmentId(null); onTabChange(id); }}>{label}</button>
+          <button type="button" className={`tab-pill ${selectedTab === id ? "active" : ""}`} key={id}
+            aria-current={selectedTab === id ? "page" : undefined}
+            onClick={() => { setMembersDepartmentId(null); onTabChange(id); }}>{label}</button>
         ))}
       </nav>
 
@@ -98,25 +183,49 @@ export default function Company({
         />
       )}
 
+      {tab === "deleted" && canManage && (
+        <>
+          <div className="page-head">
+            <h2>Архив удалённых</h2>
+            <button type="button" className="btn btn-sm" onClick={() => onTabChange("employees", departmentId)}>К списку сотрудников</button>
+          </div>
+          <DeletedEmployees onChanged={() => {
+            usersRequest.reload();
+            rolesRequest.reload();
+            departmentsRequest.reload();
+            companyRequest.reload();
+          }} />
+        </>
+      )}
+
       {tab === "employees" && <>
         <div className="company-filters">
-          <input className="input" type="search" aria-label="Найти сотрудника" placeholder="Имя или email"
+          <SearchInput aria-label="Найти сотрудника"
             value={search} onChange={(event) => setSearch(event.target.value)} />
           <select className="select" aria-label="Фильтр по отделу" value={departmentId}
             onChange={(event) => onTabChange("employees", event.target.value)}>
             <option value="">Все отделы</option>
             {departments.map((department) => <option key={department.department_id} value={department.department_id}>{department.name}</option>)}
           </select>
+          {canManage && (
+            <button type="button" className="btn btn-sm push-end" onClick={() => onTabChange("deleted", departmentId)}>
+              Архив удалённых
+            </button>
+          )}
         </div>
-        {deactivation && (
-          <p role="status" className={`notice ${deactivation.delivery_status === "delivered" && deactivation.successor_user_id ? "notice-success" : "notice-warning"}`}>
-            {deactivation.status !== "already_deactivated" && `${deactivation.name} деактивирован. `}
-            {handoverMessage(deactivation, usersById)}
-          </p>
-        )}
         <div className="panel app-table">
           <table className="data-table">
-            <thead><tr><th>Сотрудник</th><th>Роли</th><th>Отделы</th><th>Статус</th><th /></tr></thead>
+            <thead>
+              <tr>
+                {EMPLOYEE_COLUMNS.map(([label], index) => (
+                  <SortableHeader key={label} column={index} sortBy={sort?.column} direction={sort?.direction}
+                    onSort={(column, direction) => setSort({ column, direction })}>
+                    {label}
+                  </SortableHeader>
+                ))}
+                <th />
+              </tr>
+            </thead>
             <tbody>
               {visibleUsers.map((user) => (
                 <tr key={user.user_id}>
@@ -124,13 +233,13 @@ export default function Company({
                     <EmployeeLink user={user} variant="avatar" size={34} />
                     <div><strong><EmployeeLink user={user} variant="name" /></strong><div className="muted">{user.email}</div></div>
                   </div></td>
-                  <td>{user.roles?.map((role) => role.name).join(", ") || "—"}</td>
-                  <td>{user.departments?.map((department) => department.name).join(", ") || "—"}</td>
-                  <td><span className={`badge ${user.is_active ? "badge-success" : "badge-danger"}`}>{user.is_active ? "Активен" : "Деактивирован"}</span></td>
-                  <td>{user.is_active && <div className="form-actions company-person-actions">
-                    {canManage && <button className="btn btn-sm" disabled={!catalogReady} onClick={() => setAssignmentUser(user)}>Назначения</button>}
-                    {canManage && user.user_id !== currentUserId && (
-                      <button className="btn btn-danger btn-sm" onClick={() => setDeactivateUser(user)}>Деактивировать</button>
+                  <td>{employeeRoles(user) || "—"}</td>
+                  <td>{employeeDepartments(user) || "—"}</td>
+                  <td><span className={`badge ${user.is_active ? "badge-success" : "badge-danger"}`}>{employeeStatus(user)}</span></td>
+                  <td>{canManage && <div className="form-actions company-person-actions">
+                    {user.is_active && <button className="btn btn-sm" disabled={!catalogReady} onClick={() => setAssignmentUser(user)}>Назначения</button>}
+                    {user.user_id !== currentUserId && (
+                      <button className="btn btn-danger btn-sm" onClick={() => setEmployeeToDelete(user)}>Удалить</button>
                     )}
                   </div>}</td>
                 </tr>
@@ -213,13 +322,15 @@ export default function Company({
         onClose={() => setDepartmentEditor(null)} onSaved={() => { departmentsRequest.reload(); usersRequest.reload(); companyRequest.reload(); }} />}
       {departmentWizard && <DepartmentWizard initialParentId={departmentWizard.parentId} departments={departments} users={users}
         onClose={() => setDepartmentWizard(null)} onSaved={() => { departmentsRequest.reload(); usersRequest.reload(); }} />}
-      {deactivateUser && <ConfirmAction title="Деактивация сотрудника" buttonLabel="Деактивировать"
-        onClose={() => setDeactivateUser(null)} onConfirm={async () => {
-          const result = await api(`/api/users/${deactivateUser.user_id}/deactivate`, { method: "POST" });
-          setDeactivation({ ...result, name: deactivateUser.full_name });
+      {employeeToDelete && <ConfirmAction title="Удаление сотрудника" buttonLabel="Удалить"
+        onClose={() => setEmployeeToDelete(null)} onConfirm={async () => {
+          const result = await api(`/api/users/${employeeToDelete.user_id}`, { method: "DELETE" });
           usersRequest.reload();
+          rolesRequest.reload();
+          toast(result.delivery_status === "skipped" ? "Сотрудник удалён" : `Сотрудник удалён. ${handoverMessage(result, usersById)}`);
         }}>
-        <p>У сотрудника {deactivateUser.full_name} будет закрыт доступ к CRM. Система попробует найти преемника для открытых сделок и задач.</p>
+        <p>{employeeToDelete.full_name} переместится в архив на семь дней. Доступ к CRM закроется сразу.</p>
+        {employeeToDelete.is_active && <p>Система попробует передать открытые сделки и задачи преемнику.</p>}
       </ConfirmAction>}
     </div>
   );

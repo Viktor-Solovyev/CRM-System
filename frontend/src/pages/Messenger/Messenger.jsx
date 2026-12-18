@@ -6,6 +6,7 @@ import Icon from "../../components/Icon/Icon";
 import Modal from "../../components/Modal/Modal";
 import Pagination from "../../components/Pagination/Pagination";
 import RequestState from "../../components/RequestState/RequestState";
+import SearchInput from "../../components/SearchInput/SearchInput";
 import { useApiResource } from "../../hooks/useApiResource";
 import { usePagedCollection } from "../../hooks/usePagedCollection";
 import { useWebSocket } from "../../hooks/useWebSocket";
@@ -142,8 +143,9 @@ function PersonalRooms({ section, currentUser, activeId, person, onSelect }) {
             aria-label={section.id === "direct" ? "Новый диалог" : "Новая группа"}
             title={section.id === "direct" ? "Новый диалог" : "Новая группа"}
             onClick={() => setNewRoom(true)}><Icon name="plus" /></button>
-          <input className="input" type="search" aria-label="Поиск диалогов" placeholder="Поиск диалогов"
-            value={search} onChange={(event) => setSearch(event.target.value)} />
+          <div className="messenger-search">
+            <SearchInput aria-label="Поиск диалогов" value={search} onChange={(event) => setSearch(event.target.value)} />
+          </div>
           <div className="tabs-row">
             <button className={`tab-pill ${!unreadOnly ? "active" : ""}`} aria-pressed={!unreadOnly}
               onClick={() => setUnreadOnly(false)}>Все</button>
@@ -191,9 +193,10 @@ function ContextRooms({ section, currentUser, activeId, onSelect, onOpenRecord }
       <section className="messenger-list" aria-label={section.title}>
         <div className="messenger-list-head">
           <h2>{section.title}</h2>
-          <input className="input" type="search" aria-label={isTask ? "Поиск задач для чата" : "Поиск сделок для чата"}
-            placeholder={isTask ? "Найти задачу" : "Найти сделку"} maxLength={150}
-            value={search} onChange={(event) => setSearch(event.target.value)} />
+          <div className="messenger-search">
+            <SearchInput aria-label={isTask ? "Поиск задач для чата" : "Поиск сделок для чата"} maxLength={150}
+              value={search} onChange={(event) => setSearch(event.target.value)} />
+          </div>
           {isTask && <select className="select" aria-label="Где искать задачи"
             value={scope} onChange={(event) => setScope(event.target.value)}>
             {canSeeAll && <option value="scope=all">Все задачи</option>}

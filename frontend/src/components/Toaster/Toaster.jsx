@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { subscribe } from "../../utils/toast";
 import Icon from "../Icon/Icon";
 
@@ -16,7 +17,7 @@ export default function Toaster() {
     [],
   );
 
-  return (
+  return createPortal(
     <div className="toaster" role="status" aria-live="polite">
       {items.map((item) => (
         <div key={item.id} className={`toast toast-${item.type}`}>
@@ -24,6 +25,7 @@ export default function Toaster() {
           <span>{item.message}</span>
         </div>
       ))}
-    </div>
+    </div>,
+    document.body,
   );
 }

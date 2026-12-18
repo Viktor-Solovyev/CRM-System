@@ -55,7 +55,7 @@
 }
 
 .messenger-list-head h2 { flex: 1 1 auto; font-size: 16px; }
-.messenger-list-head > :is(.input, .select) { width: 100%; }
+.messenger-list-head > :is(.messenger-search, .select) { width: 100%; }
 .messenger-list-head .tab-pill { min-height: 29px; font-size: 12px; }
 .messenger-add { background: var(--accent-soft); color: var(--accent-text); }
 

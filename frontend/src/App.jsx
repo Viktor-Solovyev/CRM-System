@@ -24,7 +24,7 @@ import "./App.css";
 
 const ROUTES = {
   deals: ["/deals", "Воронки сделок"],
-  "all-deals": ["/deals/all", "Все сделки"],
+  "all-deals": ["/deals/all", "Сделки"],
   "tasks-my": ["/tasks/my", "Задачи / Мои задачи"],
   "tasks-boards": ["/tasks/boards", "Задачи / Доски"],
   "tasks-employees": ["/tasks/employees", "Задачи / Сотрудники"],
@@ -78,7 +78,9 @@ export default function App() {
   const chatSections = messengerSections(currentUser);
   const chatSectionId = readPathID(parentPath, /^\/messenger\/([^/]+)\/?$/);
   const chatSection = chatSections.find(({ id }) => id === chatSectionId) || chatSections[0];
-  const companyTab = ["employees", "roles"].includes(query.get("tab")) ? query.get("tab") : "structure";
+  const requestedCompanyTab = query.get("tab");
+  const companyTab = ["employees", "roles"].includes(requestedCompanyTab)
+    || (requestedCompanyTab === "deleted" && can(currentUser, "org.manage")) ? requestedCompanyTab : "structure";
 
   useEffect(() => {
     document.body.classList.toggle("light-theme", theme === "light");
@@ -262,7 +264,8 @@ export default function App() {
               onCloseNotification={() => state?.fromMessenger ? window.history.back() : changeQuery({ task: "", tab: "" })}
             />
           )}
-          {route === "contacts" && <Contacts currentUser={currentUser} />}
+          {route === "contacts" && <Contacts currentUser={currentUser} viewMode={query.get("view") === "cards" ? "cards" : "table"}
+            onViewModeChange={(mode) => changeQuery({ view: mode === "cards" ? mode : "" }, { replace: false })} />}
           {route === "companies" && <Companies currentUser={currentUser} />}
           {route === "company" && <Company tab={companyTab} departmentId={query.get("department") || ""}
             onTabChange={(tab, department) => changeQuery({ tab: tab === "structure" ? "" : tab, department }, { replace: false })}

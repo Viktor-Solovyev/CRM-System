@@ -4,6 +4,7 @@ import Avatar from "../../components/Avatar/Avatar";
 import { EmployeeLink } from "../Profile/EmployeeCard";
 import Icon from "../../components/Icon/Icon";
 import Modal from "../../components/Modal/Modal";
+import SearchInput from "../../components/SearchInput/SearchInput";
 import { useSubmit } from "../../hooks/useSubmit";
 import { toast } from "../../utils/toast";
 
@@ -100,10 +101,9 @@ function EmployeePicker({
         </div>
         {open && (
           <div className="org-picker-popover" role="listbox" aria-label={label}>
-            <input
-              type="search"
-              className="input input-sm"
-              placeholder="Найти сотрудника..."
+            <SearchInput
+              className="input-sm"
+              aria-label="Найти сотрудника"
               value={query}
               autoFocus
               onChange={(event) => setQuery(event.target.value)}

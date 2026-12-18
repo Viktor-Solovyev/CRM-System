@@ -1,10 +1,14 @@
 import { useState } from "react";
 import { api, can } from "../../api/client";
+import Avatar from "../../components/Avatar/Avatar";
+import { CollectionCard, CollectionViewSwitch } from "../../components/CollectionView/CollectionView";
 import DuplicateNotice, { useDuplicateCheck } from "../../components/DuplicateNotice/DuplicateNotice";
 import ConfirmAction from "../../components/Modal/ConfirmAction";
 import Modal from "../../components/Modal/Modal";
 import Pagination from "../../components/Pagination/Pagination";
 import RequestState from "../../components/RequestState/RequestState";
+import SearchInput from "../../components/SearchInput/SearchInput";
+import SortableHeader from "../../components/SortableHeader/SortableHeader";
 import { useApiResource } from "../../hooks/useApiResource";
 import { usePagedCollection } from "../../hooks/usePagedCollection";
 import { useSubmit } from "../../hooks/useSubmit";
@@ -195,38 +199,88 @@ function RecordDialog({ type, config, recordId, editable, onChanged, onClose }) 
   );
 }
 
-export default function Directory({ type, currentUser }) {
+function ContactCards({ collection, config, onOpen }) {
+  if (!collection.items.length || collection.error) {
+    return <div className="panel panel-pad"><RequestState request={collection} empty="Карточки не найдены" /></div>;
+  }
+
+  return (
+    <ul className="collection-cards" role="list" aria-label="Карточки клиентов">
+      {collection.items.map((contact) => {
+        const name = config.label(contact);
+        const fields = config.columns.filter(([field]) => contact[field]);
+        return (
+          <CollectionCard key={contact.contact_id} title={name} summary={contact.is_anonymized ? "Обезличен" : contact.position}
+            leading={<Avatar name={name} size={36} />} onOpen={() => onOpen(contact.contact_id)}>
+            {fields.length > 0 && (
+              <dl className="collection-card-facts">
+                {fields.map(([field, label]) => <div key={field}><dt>{label}</dt><dd>{contact[field]}</dd></div>)}
+              </dl>
+            )}
+          </CollectionCard>
+        );
+      })}
+    </ul>
+  );
+}
+
+export default function Directory({ type, currentUser, viewMode = "table", onViewModeChange }) {
   const config = TYPES[type];
   const [q, setQuery] = useState("");
   const [dialog, setDialog] = useState(null);
+  const [sort, setSort] = useState(null);
   const editable = can(currentUser, "contacts.work");
   const params = new URLSearchParams({ q: q.trim() });
+  if (sort) {
+    params.set("sort_by", sort.column);
+    params.set("sort_dir", sort.direction);
+  }
   const collection = usePagedCollection(`${config.endpoint}?${params}`);
   const colSpan = config.columns.length + 1;
+  const showCards = type === "contacts" && viewMode === "cards";
+  const openRecord = (id) => setDialog({ id });
+  const searchInput = (
+    <SearchInput className="input-sm" aria-label={config.search} value={q}
+      onChange={(event) => setQuery(event.target.value)} />
+  );
+  const createButton = editable && (
+    <button className="btn btn-primary btn-sm" onClick={() => setDialog({ id: null })}>+ {config.create}</button>
+  );
 
   return (
     <div className="page">
       <div className="page-head">
         <h1 className="page-title">{config.title}</h1>
-        <div className="inline-form">
-          <input className="input input-sm" type="search" aria-label={config.search} placeholder={config.search} value={q}
-            onChange={(event) => setQuery(event.target.value)} />
-          {editable && <button className="btn btn-primary btn-sm" onClick={() => setDialog({ id: null })}>+ {config.create}</button>}
-        </div>
+        {type === "contacts" ? (
+          <div className="collection-toolbar">
+            {createButton}
+            <div className="collection-toolbar-view">
+              {searchInput}
+              <CollectionViewSwitch view={viewMode} onChange={onViewModeChange} />
+            </div>
+          </div>
+        ) : <div className="inline-form">{searchInput}{createButton}</div>}
       </div>
-      <div className="panel app-table">
-        <table className="data-table">
-          <thead><tr><th>{type === "contacts" ? "Клиент" : "Организация"}</th>
-            {config.columns.map(([key, label]) => <th key={key}>{label}</th>)}
-          </tr></thead>
+      {showCards ? <ContactCards collection={collection} config={config} onOpen={openRecord} /> : <div className="panel app-table">
+        <table className={`data-table${type === "contacts" ? " contacts-table" : ""}`}>
+          <thead>
+            <tr>
+              {[["name", type === "contacts" ? "Клиент" : "Организация"], ...config.columns].map(([key, label]) => (
+                <SortableHeader key={key} column={key} sortBy={sort?.column} direction={sort?.direction}
+                  onSort={(column, direction) => setSort({ column, direction })}>
+                  {label}
+                </SortableHeader>
+              ))}
+            </tr>
+          </thead>
           <tbody>
             {collection.items.map((record) => {
               const id = record[config.id];
               return (
-                <tr key={id} className="record-row" onClick={() => setDialog({ id })}>
+                <tr key={id} className="record-row" onClick={() => openRecord(id)}>
                   <td><button className="link-btn row-title" onClick={(event) => {
                     event.stopPropagation();
-                    setDialog({ id });
+                    openRecord(id);
                   }}>{config.label(record)}</button>
                     {record.is_anonymized && <div className="muted">Обезличен</div>}
                   </td>
@@ -239,7 +293,7 @@ export default function Directory({ type, currentUser }) {
             )}
           </tbody>
         </table>
-      </div>
+      </div>}
       <Pagination collection={collection} />
       {dialog && <RecordDialog key={dialog.id ?? "new"} type={type} config={config} recordId={dialog.id} editable={editable}
         onClose={() => setDialog(null)} onChanged={collection.reload} />}

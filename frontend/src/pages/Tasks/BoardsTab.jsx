@@ -6,6 +6,7 @@ import KanbanBoard from "../../components/KanbanBoard/KanbanBoard";
 import ConfirmAction from "../../components/Modal/ConfirmAction";
 import Pagination from "../../components/Pagination/Pagination";
 import RequestState from "../../components/RequestState/RequestState";
+import SearchInput from "../../components/SearchInput/SearchInput";
 import { useApiResource } from "../../hooks/useApiResource";
 import { usePagedCollection } from "../../hooks/usePagedCollection";
 import { useSubmit } from "../../hooks/useSubmit";
@@ -272,10 +273,7 @@ export default function BoardsTab({
           </div>
 
           <div className="board-toolbar-right">
-            <input
-              type="search"
-              className="input board-search-input"
-              placeholder="Фильтр задач на доске…"
+            <SearchInput
               aria-label="Фильтр задач на доске"
               value={boardSearch}
               onChange={(e) => setBoardSearch(e.target.value)}

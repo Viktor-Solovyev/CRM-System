@@ -2,7 +2,7 @@ import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
@@ -92,9 +92,28 @@ class ContactDuplicateCheck(BaseModel):
     email: str = ""
 
 
+COMPANY_SORT_COLUMNS = {"name": "name", "inn": "inn", "kpp": "kpp", "phone": "phone", "email": "email"}
+CONTACT_SORT_COLUMNS = {
+    "name": "concat_ws(' ', nullif(c.last_name, ''), nullif(c.first_name, ''), nullif(c.middle_name, ''))",
+    "company_name": "comp.name",
+    "phone": "c.phone",
+    "email": "c.email",
+}
+
+
+def _directory_order(columns: dict[str, str], column: str | None, direction: str, fallback: str) -> str:
+    if column is None:
+        return fallback
+    field = columns[column]
+    order = "DESC" if direction == "desc" else "ASC"
+    return f"""lower(nullif(btrim({field}), '') COLLATE "ru-x-icu") {order} NULLS LAST"""
+
+
 @app.get("/api/companies")
 async def list_companies(
     q: str = "",
+    sort_by: Literal["name", "inn", "kpp", "phone", "email"] | None = None,
+    sort_dir: Literal["asc", "desc"] = "asc",
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     current_user: CurrentUser = Depends(get_current_user),
@@ -106,10 +125,11 @@ async def list_companies(
         where += " AND (name ILIKE :q OR inn ILIKE :q OR email ILIKE :q OR phone ILIKE :q)"
         params["q"] = f"%{q.strip()}%"
 
+    order_by = _directory_order(COMPANY_SORT_COLUMNS, sort_by, sort_dir, "updated_at DESC")
     rows = await database.fetch_all(
         f"""SELECT * FROM contacts_schema.companies
             {where}
-            ORDER BY updated_at DESC
+            ORDER BY {order_by}, company_id ASC
             LIMIT :limit OFFSET :offset""",
         params,
     )
@@ -222,6 +242,8 @@ async def delete_company(company_id: str, current_user: CurrentUser = Depends(ge
 async def list_contacts(
     q: str = "",
     company_id: Optional[str] = None,
+    sort_by: Literal["name", "company_name", "phone", "email"] | None = None,
+    sort_dir: Literal["asc", "desc"] = "asc",
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     current_user: CurrentUser = Depends(get_current_user),
@@ -236,12 +258,13 @@ async def list_contacts(
         where += " AND ((c.first_name || ' ' || c.last_name) ILIKE :q OR c.phone ILIKE :q OR c.email ILIKE :q)"
         params["q"] = f"%{q.strip()}%"
 
+    order_by = _directory_order(CONTACT_SORT_COLUMNS, sort_by, sort_dir, "c.updated_at DESC")
     rows = await database.fetch_all(
         f"""SELECT c.*, comp.name AS company_name
             FROM contacts_schema.contacts c
             LEFT JOIN contacts_schema.companies comp ON comp.company_id = c.company_id
             {where}
-            ORDER BY c.updated_at DESC
+            ORDER BY {order_by}, c.contact_id ASC
             LIMIT :limit OFFSET :offset""",
         params,
     )

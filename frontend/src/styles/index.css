@@ -272,6 +272,7 @@ button { cursor: pointer; }
 .field-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .inline-form { display: flex; gap: 8px; flex-wrap: wrap; }
 .inline-form .input { flex: 1; min-width: 180px; }
+.input.search-input { flex: 0 1 auto; width: 236px; max-width: 100%; min-width: 0; }
 
 /* Панели, бейджи, таблицы */
 .panel {
@@ -345,7 +346,7 @@ button { cursor: pointer; }
   text-align: left;
   border-bottom: 1px solid var(--line);
 }
-.data-table th { background: var(--surface-2); font-size: 12px; color: var(--text-2); font-weight: 600; }
+.data-table th { background: var(--surface-2); font: inherit; }
 .data-table tbody tr:nth-child(even) td { background: color-mix(in srgb, var(--surface), var(--surface-2)); }
 .data-table tbody tr:hover td { background: var(--surface-3); }
 
@@ -416,12 +417,14 @@ body.light-theme .modal-overlay { background: rgba(38, 43, 39, 0.32); }
 /* Тостер */
 .toaster {
   position: fixed;
+  top: 16px;
   right: 20px;
-  bottom: 20px;
   z-index: 200;
   display: flex;
   flex-direction: column;
+  align-items: flex-end;
   gap: 8px;
+  max-width: calc(100% - 40px);
   pointer-events: none;
 }
 .toast {
@@ -438,6 +441,7 @@ body.light-theme .modal-overlay { background: rgba(38, 43, 39, 0.32); }
 }
 .toast-success .icon { color: var(--success); }
 .toast-error .icon { color: var(--danger); }
+.toast span { overflow-wrap: anywhere; }
 
 .empty {
   display: flex;
@@ -478,6 +482,12 @@ body.light-theme .modal-overlay { background: rgba(38, 43, 39, 0.32); }
 .stage-move-form .select { flex: 1; min-width: min(100%, 160px); }
 .duplicate-list { display: grid; gap: 4px; }
 .record-row { cursor: pointer; }
+.contacts-table thead th:last-child { width: 18rem; }
+.contacts-table .record-row td:last-child { overflow-wrap: anywhere; }
+
+@media (max-width: 640px) {
+  .contacts-table thead th:last-child { width: 38%; }
+}
 .form-fieldset { border: none; padding: 0; margin: 0; min-width: 0; }
 .full-field { grid-column: 1 / -1; }
 .stage-inputs { display: flex; align-items: flex-end; gap: 8px; flex-wrap: wrap; }

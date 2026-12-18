@@ -273,7 +273,7 @@ test("редактирование сделки, URL, задачи сделки 
 
   await dialog.getByRole("button", { name: "Закрыть" }).click();
   await expect(page).toHaveURL(/\/deals\/all\?q=/);
-  await expect(page.getByRole("textbox", { name: "Поиск сделок" })).toHaveValue("Оборудование");
+  await expect(page.getByRole("searchbox", { name: "Поиск сделок" })).toHaveValue("Оборудование");
   await expect(page.getByRole("row").filter({ hasText: "Оборудование для офиса" })).toContainText(/1\s600,5/);
   await page.getByRole("button", { name: "Воронки сделок" }).click();
   await page.getByRole("navigation", { name: "Главное меню" }).getByRole("button", { name: "Основная воронка", exact: true }).click();
@@ -338,6 +338,98 @@ test("контакты и реквизиты сохраняются целико
   await details.getByRole("button", { name: "Сохранить" }).click();
   await expect(details.getByText("+70009998877")).toBeVisible();
   expect(fixture.data.companies[0]).toMatchObject({ bank_account: "012345", signatory_basis: "Устав" });
+});
+
+test("сортировка справочников и воронки выполняется до разбиения на страницы", async ({ page }) => {
+  const fixture = crmFixture();
+  const contact = fixture.data.contacts[0];
+  fixture.data.contacts.push(...Array.from({ length: 51 }, (_, i) => ({
+    ...contact, contact_id: `contact-test-${i}`, last_name: i === 50 ? "Иванов" : "Петров",
+  })));
+  fixture.data.companies.push({ company_id: "alpha", name: "Альфа", inn: "900" });
+  fixture.data.deals.push({ ...fixture.data.deals[0], deal_id: "staff-deal", title: "Запчасти", owner_id: "staff", amount: "1" });
+  await fixture.setup(page);
+  const firstRow = page.getByRole("table").locator("tbody tr").first();
+  await page.goto("/contacts");
+  await page.getByRole("button", { name: "Клиент", exact: true }).click();
+  await expect(firstRow.getByRole("button")).toHaveText("Иванов Ирина Петровна");
+  await expect(page.getByRole("columnheader", { name: "Клиент" })).toHaveAttribute("aria-sort", "ascending");
+  await page.getByRole("button", { name: "Клиент", exact: true }).click();
+  await expect(firstRow.getByRole("button")).toHaveText("Петров Ирина Петровна");
+  await page.goto("/companies");
+  await page.getByRole("button", { name: "Организация", exact: true }).click();
+  await expect(firstRow.getByRole("button")).toHaveText("Альфа");
+  await page.goto("/deals?view=list");
+  await page.getByRole("button", { name: "Ответственный", exact: true }).click();
+  await expect(firstRow.getByRole("button").first()).toHaveText("Оборудование для офиса");
+  await page.getByRole("button", { name: "Ответственный", exact: true }).click();
+  await expect(firstRow.getByRole("button").first()).toHaveText("Запчасти");
+  await page.goto("/company?tab=employees");
+  await page.getByRole("button", { name: "Сотрудник", exact: true }).click();
+  await page.getByRole("button", { name: "Сотрудник", exact: true }).click();
+  await expect(firstRow).toContainText("Демо Менеджер");
+});
+
+test("удалённый сотрудник возвращается из архива активным со сброшенными назначениями", async ({ page }) => {
+  const fixture = crmFixture();
+  fixture.data.users.find(({ user_id }) => user_id === "staff").is_active = false;
+  await fixture.setup(page);
+  await page.goto("/company?tab=employees");
+  const employee = page.getByRole("row").filter({ hasText: "staff@demo.example" });
+  const companyTabs = page.getByRole("navigation", { name: "Разделы компании" });
+  await expect(employee).toContainText("Деактивирован");
+  await expect(employee.getByRole("cell").nth(1)).toHaveText("Менеджер");
+  await expect(employee.getByRole("cell").nth(2)).toHaveText("Продажи");
+  await expect(companyTabs.getByRole("button", { name: "Архив удалённых" })).toHaveCount(0);
+  await employee.getByRole("button", { name: "Удалить", exact: true }).click();
+  const confirmation = page.getByRole("dialog", { name: "Удаление сотрудника" });
+  await confirmation.getByRole("button", { name: "Удалить", exact: true }).click();
+  const notice = page.getByText("Сотрудник удалён", { exact: true });
+  await expect(notice).toBeVisible();
+  expect((await notice.boundingBox()).y).toBeLessThan(60);
+  await expect(employee).toHaveCount(0);
+  await page.getByRole("button", { name: "Архив удалённых", exact: true }).click();
+  await expect(companyTabs.getByRole("button", { name: "Сотрудники", exact: true })).toHaveAttribute("aria-current", "page");
+  await expect(employee).toBeVisible();
+  const archived = fixture.data.users.find(({ user_id }) => user_id === "staff");
+  expect(Date.parse(archived.expires_at) - Date.parse(archived.deleted_at)).toBe(7 * 86400000);
+  await employee.getByRole("button", { name: "Восстановить" }).click();
+  await expect(page.getByText("Сотрудник восстановлен", { exact: true })).toBeVisible();
+  await expect(page.getByText("Архив пуст")).toBeVisible();
+  await page.getByRole("button", { name: "К списку сотрудников", exact: true }).click();
+  await expect(employee).toContainText("Активен");
+  await expect(employee.getByRole("cell").nth(1)).toHaveText("—");
+  await expect(employee.getByRole("cell").nth(2)).toHaveText("—");
+  await expect(notice).toHaveCount(0, { timeout: 6000 });
+});
+
+test("карточки клиентов сохраняют поиск и открывают реквизиты с клавиатуры", async ({ page }) => {
+  await crmFixture().setup(page);
+  await page.goto("/contacts");
+  const display = page.getByRole("group", { name: "Вид списка" });
+  const search = page.getByRole("searchbox");
+  await expect(display.getByRole("button", { name: "Таблица" })).toHaveAttribute("aria-pressed", "true");
+  await search.fill("Лебедева");
+  await display.getByRole("button", { name: "Карточки" }).click();
+  const cards = page.getByRole("list", { name: "Карточки клиентов" });
+  await expect(cards.getByRole("listitem")).toHaveCount(1);
+  await expect(search).toHaveValue("Лебедева");
+  await expect(cards.getByText("Маяк")).toBeVisible();
+  await expect(cards.getByText("+70001112233")).toBeVisible();
+  await expect(cards.getByText("contact@demo.example")).toBeVisible();
+  const openContact = cards.getByRole("button", { name: "Лебедева Ирина Петровна", exact: true });
+  await openContact.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("dialog", { name: "Лебедева Ирина Петровна" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(openContact).toBeFocused();
+  await display.getByRole("button", { name: "Таблица" }).click();
+  await expect(page.getByRole("table")).toBeVisible();
+  await expect(search).toHaveValue("Лебедева");
+  await page.goBack();
+  await expect(cards).toBeVisible();
+  await page.reload();
+  await expect(cards).toBeVisible();
 });
 
 test("редактирование воронки, отдела и участников доски по контракту", async ({ page }) => {
@@ -480,7 +572,7 @@ test("101 сделка, быстрый поиск, узкий экран и св
   expect(await page.locator("html").evaluate((root) => root.scrollWidth)).toBe(390);
   await page.getByRole("button", { name: "Переключить тему" }).click();
   await expect(page.locator("body")).toHaveClass(/light-theme/);
-  const search = page.getByRole("textbox", { name: "Поиск сделок" });
+  const search = page.getByRole("searchbox", { name: "Поиск сделок" });
   await Promise.all([
     page.waitForRequest((request) => new URL(request.url()).searchParams.get("q") === "старый"),
     search.fill("старый"),
@@ -492,6 +584,123 @@ test("101 сделка, быстрый поиск, узкий экран и св
   await expect(search).toHaveValue("Сделка 101");
   await page.goto("/deals?pipeline=sales-pipe");
   await expect(page.getByText(/На странице · .+₽.+USD/)).toBeVisible();
+});
+
+test("поиск сделок находит значения из всех столбцов", async ({ page }) => {
+  const fixture = crmFixture();
+  const [base] = fixture.data.deals;
+  fixture.data.deals.push({
+    ...base, deal_id: "supply", title: "Поставка", subject: "Инструменты", pipeline_name: "Розница",
+    stage_name: "Переговоры", amount: "500000.50", deadline_at: "2026-02-15T12:00:00Z",
+  });
+  await fixture.setup(page);
+  await page.goto("/deals/all");
+  const search = page.getByRole("searchbox", { name: "Поиск сделок" });
+  const results = page.getByRole("table").locator("tbody .row-title");
+  for (const query of ["Поставка", "инструменты", "Розница", "переговоры", "500 000,50 ₽", "15.02.2026"]) {
+    const response = page.waitForResponse((res) => new URL(res.url()).searchParams.get("q") === query);
+    await search.fill(query);
+    await response;
+    await expect(results).toHaveText(["Поставка"]);
+  }
+});
+
+test("сделки фильтруются после применения, сортируются по всему списку и сохраняют выбор при возврате", async ({ page }) => {
+  const fixture = crmFixture();
+  const [base] = fixture.data.deals;
+  fixture.data.deals = Array.from({ length: 52 }, (_, index) => ({
+    ...base, deal_id: `equipment-${index}`, title: `Оборудование ${index}`, amount: String(index),
+  }));
+  fixture.data.deals.push(
+    { ...base, deal_id: "overdue", title: "Оборудование с просрочкой", owner_id: "staff", amount: "250",
+      deadline_at: "2020-02-15T12:00:00Z" },
+    { ...base, deal_id: "closed", title: "Оборудование закрыто", owner_id: "staff", amount: "300",
+      stage_id: "won", stage_name: "Успех", stage_kind: "won", deadline_at: "2020-02-15T12:00:00Z",
+      closed_at: "2020-02-16T12:00:00Z" },
+  );
+  await fixture.setup(page);
+  await page.goto("/deals/all?q=Оборудование");
+  await expect(page.getByRole("heading", { name: "Сделки", exact: true })).toBeVisible();
+  const rows = page.getByRole("table").locator("tbody .row-title");
+  await expect(rows).toHaveCount(50);
+  await page.getByRole("button", { name: "Сумма", exact: true }).click();
+  await expect(rows.first()).toHaveText("Оборудование 0");
+  await page.getByRole("button", { name: "Сумма", exact: true }).click();
+  await expect(page.getByRole("columnheader", { name: "Сумма" })).toHaveAttribute("aria-sort", "descending");
+  await expect(rows.first()).toHaveText("Оборудование закрыто");
+  await page.getByRole("button", { name: "Следующая" }).click();
+  await expect(rows).toHaveCount(4);
+  const display = page.getByRole("group", { name: "Вид списка" });
+  const cards = page.getByRole("list", { name: "Карточки сделок" });
+  await display.getByRole("button", { name: "Карточки" }).click();
+  await expect(cards.getByRole("listitem")).toHaveCount(4);
+  await expect(page.getByLabel("Сортировка сделок")).toHaveValue("amount:desc");
+  await display.getByRole("button", { name: "Таблица" }).click();
+  await expect(rows).toHaveCount(4);
+
+  const filters = page.getByRole("button", { name: /^Фильтры/ });
+  await filters.click();
+  const dialog = page.getByRole("dialog", { name: "Фильтры сделок" });
+  await dialog.getByLabel("Статус").selectOption("open");
+  await dialog.getByLabel("Ответственный").selectOption("staff");
+  await dialog.getByLabel("Воронка").selectOption("sales-pipe");
+  await dialog.getByLabel("Стадия").selectOption("new");
+  await dialog.getByLabel("Сумма от").fill("200");
+  await dialog.getByLabel("Сумма до").fill("300");
+  await dialog.getByLabel("Дедлайн с").fill("2020-02-15");
+  await dialog.getByLabel("Дедлайн по").fill("2020-02-15");
+  await dialog.getByLabel("Только просроченные").check();
+  await expect(rows).toHaveCount(4);
+  await dialog.getByRole("button", { name: "Применить" }).click();
+  await expect(filters).toBeFocused();
+  await expect(rows).toHaveText(["Оборудование с просрочкой"]);
+  const filteredUrl = page.url();
+  expect(Object.fromEntries(new URL(filteredUrl).searchParams)).toMatchObject({
+    q: "Оборудование", status: "open", overdue: "true", pipeline_id: "sales-pipe",
+    stage_id: "new", owner_id: "staff", amount_min: "200", amount_max: "300",
+    deadline_from: "2020-02-15", deadline_to: "2020-02-15", sort_by: "amount", sort_dir: "desc",
+  });
+  await rows.first().click();
+  await expect(page).toHaveURL(/\/deals\/overdue$/);
+  await page.goBack();
+  await expect(page).toHaveURL(filteredUrl);
+  await expect(rows).toHaveText(["Оборудование с просрочкой"]);
+  await page.reload();
+  await expect(rows).toHaveText(["Оборудование с просрочкой"]);
+
+  await page.setViewportSize({ width: 390, height: 640 });
+  await page.getByRole("button", { name: "Переключить тему" }).click();
+  await filters.click();
+  await expect(dialog).toBeVisible();
+  expect((await dialog.boundingBox()).width).toBe(370);
+  await expect(dialog.getByRole("button", { name: "Применить" })).toBeInViewport();
+  await dialog.getByLabel("Сумма от").fill("400");
+  await dialog.getByRole("button", { name: "Применить" }).click();
+  await expect(dialog.getByRole("alert")).toHaveText("Минимальная сумма больше максимальной.");
+  await page.keyboard.press("Escape");
+  await expect(page).toHaveURL(filteredUrl);
+  await filters.click();
+  await expect(dialog.getByLabel("Сумма от")).toHaveValue("200");
+  await dialog.getByRole("button", { name: "Сбросить" }).click();
+  await dialog.getByLabel("Статус").selectOption("won");
+  await dialog.getByRole("button", { name: "Применить" }).click();
+  await expect(rows).toHaveText(["Оборудование закрыто"]);
+  expect(Object.fromEntries(new URL(page.url()).searchParams)).toEqual({
+    q: "Оборудование", status: "won", sort_by: "amount", sort_dir: "desc",
+  });
+  await display.getByRole("button", { name: "Карточки" }).click();
+  await expect(cards.getByRole("listitem")).toHaveCount(1);
+  await expect(cards.getByText("Успех")).toBeVisible();
+  const card = cards.getByRole("button", { name: "Оборудование закрыто" });
+  await page.getByLabel("Сортировка сделок").selectOption("deadline:asc");
+  await card.click();
+  await expect(page).toHaveURL(/\/deals\/closed$/);
+  await page.getByRole("dialog", { name: "Оборудование закрыто" }).getByRole("button", { name: "Закрыть", exact: true }).click();
+  await expect(card).toBeVisible();
+  await expect(page.getByLabel("Сортировка сделок")).toHaveValue("deadline:asc");
+  await display.getByRole("button", { name: "Таблица" }).click();
+  await expect(page.getByRole("columnheader", { name: "Дедлайн" })).toHaveAttribute("aria-sort", "ascending");
+  await expect(rows).toHaveText(["Оборудование закрыто"]);
 });
 
 test("ошибка сохранения оставляет черновик, а повторный щелчок не дублирует запрос", async ({ page }) => {
@@ -821,7 +1030,7 @@ test("столбцы матрицы перемещаются вместе с п�
   await expect.poll(order).toEqual(["manager", "lawyer", "full", "basic"]);
 });
 
-test("горизонтальная прокрутка матрицы закреплена у нижнего края и синхронизирована с таблицей", async ({ page }) => {
+test("полосы прокрутки матрицы начинаются за закреплёнными областями и синхронизированы с таблицей", async ({ page }) => {
   const fixture = crmFixture();
   fixture.data.roles.push(...Array.from({ length: 7 }, (_, index) => ({
     role_id: `role-${index}`, name: `Роль ${index + 1}`, permissions: {},
@@ -833,16 +1042,28 @@ test("горизонтальная прокрутка матрицы закре�
   const table = page.locator(".perm-table-wrap");
   const frame = page.locator(".perm-table-frame");
   const bar = page.getByRole("slider", { name: "Горизонтальная прокрутка ролей" });
+  const verticalBar = page.getByRole("slider", { name: "Вертикальная прокрутка ролей" });
+  const header = table.locator("thead");
+  const frozenLabel = header.getByRole("columnheader", { name: "Право доступа" });
   const barBottom = () => bar.evaluate((input) => input.parentElement.getBoundingClientRect().bottom);
   await expect(bar).toBeInViewport();
   await expect.poll(barBottom).toBeCloseTo(540, 0);
   expect((await frame.boundingBox()).y + (await frame.boundingBox()).height).toBeGreaterThan(540);
+  const labelBox = await frozenLabel.boundingBox();
+  const headerBox = await header.boundingBox();
+  expect((await bar.boundingBox()).x - labelBox.x - labelBox.width).toBeCloseTo(6, 0);
+  expect((await verticalBar.boundingBox()).y - headerBox.y - headerBox.height).toBeCloseTo(4, 0);
 
   await bar.press("End");
   await expect.poll(() => table.evaluate((element) => element.scrollLeft))
     .toBe(Number(await bar.getAttribute("max")));
   await table.evaluate((element) => { element.scrollLeft = 64; });
   await expect(bar).toHaveValue("64");
+  await verticalBar.press("End");
+  await expect.poll(() => table.evaluate((element) => element.scrollTop))
+    .toBe(Number(await verticalBar.getAttribute("max")));
+  await table.evaluate((element) => { element.scrollTop = 96; });
+  await expect(verticalBar).toHaveValue("96");
   await page.getByRole("main").evaluate((element) => { element.scrollTop = element.scrollHeight; });
   const frameBottom = await frame.evaluate((element) => element.getBoundingClientRect().bottom);
   expect(frameBottom).toBeLessThan(540);
@@ -915,7 +1136,7 @@ test("компания и мессенджер вверху, воронки ра
   await page.goto("/company");
   const nav = page.getByRole("navigation", { name: "Главное меню" });
   await expect(nav.locator(":scope > button, :scope > .nav-group > button")).toHaveText([
-    "Компания", "Мессенджер", "Задачи", "Воронки сделок", "Все сделки", "Клиенты", "Организации",
+    "Компания", "Мессенджер", "Задачи", "Воронки сделок", "Сделки", "Клиенты", "Организации",
   ]);
   await expect(nav.locator(":scope > hr")).toHaveCount(1);
   const messenger = nav.getByRole("button", { name: "Мессенджер", exact: true });

@@ -29,6 +29,9 @@
 | `GET /api/users/{id}` | Карточка для авторизованных коллег. Имя, аватар, рабочий email, статус, должность, роли и отделы доступны всегда. `profile_fields` содержит выбор дополнительных полей. Дата рождения доступна при включённом `share_birth_date`, возраст вычисляет интерфейс. Выбранные поля для документов и их значения доступны только владельцу. |
 | `POST /api/users` | Ручная регистрация сотрудника с правом `org.manage`. Передайте `email`, `full_name`, `password` и при необходимости `role_ids`, `department_ids`. Возвращает данные созданного сотрудника. |
 | `POST /api/users/{id}/deactivate` | Деактивация, рост `token_version`, расчёт преемника и надёжная отправка `user_deactivated` через `auth_schema.outbox_events` |
+| `DELETE /api/users/{id}` | Перемещение сотрудника в архив на семь дней. Активная учётная запись блокируется, открытая работа передаётся через тот же процесс, что при деактивации. |
+| `GET /api/users/deleted` | Архив сотрудников для пользователей с `org.manage`. Возвращает даты удаления и окончания срока восстановления. |
+| `POST /api/users/{id}/restore` | Восстановление до истечения семи дней. Сотрудник становится активным. Роли, отделы и руководящие назначения сбрасываются. Переданная работа остаётся у преемника. |
 | `GET/PATCH /api/org/company` | Настройка директора компании (`director_user_id`) |
 | `GET /api/org/scope` | Актуальные права пользователя, отделы, дочерние отделы и списки их сотрудников |
 | `GET/POST/PATCH/DELETE /api/org/departments` | Дерево отделов и команд (`unit_type`, `description`, `parent_id`, `head_user_id`, `member_ids`, `transfer_mode`) |
@@ -61,6 +64,8 @@
 | `POST /api/contacts/check-duplicates` | Проверка совпадений по `phone` и `email` |
 | `POST /api/contacts/{id}/anonymize` | Обезличивание ПДн клиента по 152-ФЗ |
 
+Оба списка сортируются до применения `limit` и `offset`. `sort_dir` принимает `asc` или `desc`. Для контактов `sort_by` принимает `name`, `company_name`, `phone` или `email`, для организаций — `name`, `inn`, `kpp`, `phone` или `email`.
+
 ### `deals_service` (`/api/pipelines`, `/api/deals`)
 
 | Метод и путь | Назначение |
@@ -70,10 +75,17 @@
 | `PATCH /api/pipelines/{id}/stages/{stage_id}` | Переименование или изменение цвета стадии (`{"name": "...", "color": "#..."}`) |
 | `PUT /api/pipelines/{id}/stages/reorder` | Изменение порядка стадий (`{"stage_ids": [...]}`; `initial` — первая, `won`/`lost` — в конце) |
 | `DELETE /api/pipelines/{id}/stages/{stage_id}` | Удаление промежуточной стадии (`is_deletable = TRUE`, без сделок) |
-| `GET/POST /api/deals`, `GET/PATCH/DELETE /api/deals/{id}` | Сделки (фильтры `pipeline_id`, `stage_id`, `status`, `overdue`, `q`) |
+| `GET/POST /api/deals`, `GET/PATCH/DELETE /api/deals/{id}` | Сделки. Список поддерживает фильтры, сортировку и постраничную загрузку. |
+| `GET /api/deals/filter-options` | Уникальные пары воронок и стадий видимых сделок. В `items` возвращаются `pipeline_id`, `pipeline_name`, `stage_id`, `stage_name`. |
 | `POST /api/deals/check-duplicates` | Проверка совпадений по названию сделки |
 | `PATCH /api/deals/{id}/move` | Перемещение карточки на Kanban (`stage_id`, `prev_sort_order`, `next_sort_order`) |
 | `GET/PUT /api/deals/preferences/fields` | Настройка видимых необязательных полей карточки |
+
+Фильтры `GET /api/deals` можно комбинировать. `q` ищет по названию и предмету сделки, воронке, стадии, сумме, валюте и дедлайну, включая пометку «Просрочено». `search_timezone` задаёт часовой пояс для поиска по дате дедлайна, по умолчанию UTC. `pipeline_id`, `stage_id` и `owner_id` принимают UUID. `status` принимает `open`, `won` или `lost`. `overdue=true` оставляет незакрытые сделки с истекшим дедлайном.
+
+Границы суммы `amount_min` и `amount_max` включительные. Границы дедлайна `deadline_from` и `deadline_to` передаются в ISO 8601 с часовым поясом. Начальная граница включительная, конечная исключительная. Клиент передаёт начало следующего локального дня как верхнюю границу, чтобы включить в фильтр весь выбранный день.
+
+`sort_by` принимает `title`, `pipeline`, `stage`, `amount`, `deadline` или `owner`. Для `owner` используется имя ответственного из справочника сотрудников. `sort_dir` принимает `asc` или `desc`. Сделки без дедлайна при сортировке по сроку идут в конце. Фильтрация и сортировка применяются перед `limit` и `offset`.
 
 **Обновление контактов в `PATCH /api/deals/{id}` (опциональные поля):**
 ```json

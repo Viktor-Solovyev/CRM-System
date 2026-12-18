@@ -1,15 +1,17 @@
 import asyncio
 import json
+import os
 import uuid
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set
+from typing import Annotated, Any, Dict, List, Literal, Optional, Set
 
-from fastapi import Depends, FastAPI, HTTPException, Query
+import httpx
+from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, Field
 
 from microservices.shared.config import load_config
 from microservices.shared.db import apply_schema_file, create_database
@@ -411,38 +413,119 @@ async def delete_pipeline(pipeline_id: str, current_user: CurrentUser = Depends(
     return {"status": "deleted"}
 
 
+DEAL_SORT_COLUMNS = {
+    "title": 'lower(d.title COLLATE "ru-x-icu")',
+    "pipeline": 'lower(p.name COLLATE "ru-x-icu")',
+    "stage": 'lower(s.name COLLATE "ru-x-icu")',
+    "amount": "d.amount",
+    "deadline": "d.deadline_at",
+    "owner": """lower((CAST(:owner_names AS jsonb) ->> CAST(d.owner_id AS text)) COLLATE "ru-x-icu")""",
+}
+
+DEAL_LIST_TABLES = """
+    FROM deals_schema.deals d
+    JOIN deals_schema.pipeline_stages s ON s.stage_id = d.stage_id
+    JOIN deals_schema.pipelines p ON p.pipeline_id = d.pipeline_id
+"""
+
+DEAL_SEARCH_CONDITION = """
+    (
+        concat_ws(' ', d.title, d.subject, p.name, s.name,
+            CASE WHEN d.deadline_at < now() AND d.closed_at IS NULL THEN 'Просрочено:' END,
+            concat_ws(' ', to_char(local_deadline, 'FMDD'),
+                (ARRAY['янв.', 'февр.', 'мар.', 'апр.', 'мая', 'июн.', 'июл.', 'авг.', 'сент.', 'окт.', 'нояб.', 'дек.'])
+                    [extract(month FROM local_deadline)::integer],
+                to_char(local_deadline, 'YYYY "г."')
+            ),
+            to_char(local_deadline, 'DD.MM.YYYY'), to_char(local_deadline, 'YYYY-MM-DD')
+        ) COLLATE "ru-x-icu" ILIKE :search
+        OR concat_ws(' ', concat(trim_scale(d.amount), d.currency), concat(d.amount, d.currency),
+            CASE WHEN d.currency = 'RUB' THEN concat(trim_scale(d.amount), '₽ ', d.amount, '₽') END
+        ) ILIKE :amount_search
+    )
+"""
+
+
+def _search_pattern(value: str) -> str:
+    escaped = value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
+async def _owner_names_for_sort(authorization: str | None) -> dict[str, str]:
+    auth_url = os.getenv("AUTH_SERVICE_URL", "").strip().rstrip("/")
+    if not auth_url or not authorization:
+        raise HTTPException(status_code=503, detail="Справочник сотрудников временно недоступен")
+    try:
+        async with httpx.AsyncClient(timeout=3.0) as client:
+            response = await client.get(f"{auth_url}/api/users", headers={"Authorization": authorization})
+            response.raise_for_status()
+    except httpx.HTTPError as error:
+        raise HTTPException(status_code=503, detail="Справочник сотрудников временно недоступен") from error
+    return {item["user_id"]: item["full_name"] for item in response.json()["items"] if item.get("full_name")}
+
+
+def _deal_visibility(user: CurrentUser) -> tuple[list[str], dict[str, Any]]:
+    clauses = ["d.deleted_at IS NULL"]
+    params: Dict[str, Any] = {}
+    allowed_owners = _allowed_deal_view_owners(user)
+    if allowed_owners is not None:
+        for index, owner in enumerate(sorted(allowed_owners)):
+            params[f"vo{index}"] = owner
+        placeholders = ", ".join(f":{key}" for key in params)
+        clauses.append(f"d.owner_id IN ({placeholders})")
+    return clauses, params
+
+
+@app.get("/api/deals/filter-options")
+async def list_deal_filter_options(current_user: CurrentUser = Depends(get_current_user)):
+    clauses, params = _deal_visibility(current_user)
+    rows = await database.fetch_all(
+        f"""SELECT DISTINCT p.pipeline_id, p.name AS pipeline_name, s.stage_id, s.name AS stage_name
+            {DEAL_LIST_TABLES}
+            WHERE {' AND '.join(clauses)}""",
+        params,
+    )
+    return {"items": [dict(row) for row in rows]}
+
+
 @app.get("/api/deals")
 async def list_deals(
-    pipeline_id: Optional[str] = None,
-    stage_id: Optional[str] = None,
-    owner_id: Optional[str] = None,
+    pipeline_id: Optional[uuid.UUID] = None,
+    stage_id: Optional[uuid.UUID] = None,
+    owner_id: Optional[uuid.UUID] = None,
     status: Optional[str] = None,
     overdue: bool = False,
     q: str = "",
+    search_timezone: Annotated[str, Query(max_length=80)] = "UTC",
+    amount_min: Annotated[Decimal | None, Query(ge=0, max_digits=14, decimal_places=2)] = None,
+    amount_max: Annotated[Decimal | None, Query(ge=0, max_digits=14, decimal_places=2)] = None,
+    deadline_from: AwareDatetime | None = None,
+    deadline_to: AwareDatetime | None = None,
+    sort_by: Literal["title", "pipeline", "stage", "amount", "deadline", "owner"] | None = None,
+    sort_dir: Literal["asc", "desc"] = "asc",
     limit: int = Query(default=100, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     current_user: CurrentUser = Depends(get_current_user),
+    authorization: Annotated[str | None, Header()] = None,
 ):
-    clauses = ["d.deleted_at IS NULL"]
-    params: Dict[str, Any] = {"limit": limit, "offset": offset}
+    if amount_min is not None and amount_max is not None and amount_min > amount_max:
+        raise HTTPException(status_code=422, detail="Минимальная сумма больше максимальной")
+    if deadline_from is not None and deadline_to is not None and deadline_from >= deadline_to:
+        raise HTTPException(status_code=422, detail="Начало периода должно предшествовать его концу")
 
-    allowed_owners = _allowed_deal_view_owners(current_user)
-    if allowed_owners is not None:
-        owner_list = sorted(allowed_owners)
-        owner_placeholders = ", ".join(f":vo{i}" for i in range(len(owner_list)))
-        for i, oid in enumerate(owner_list):
-            params[f"vo{i}"] = oid
-        clauses.append(f"d.owner_id IN ({owner_placeholders})")
+    clauses, params = _deal_visibility(current_user)
+    params.update(limit=limit, offset=offset)
+    tables = DEAL_LIST_TABLES
 
     if pipeline_id:
         clauses.append("d.pipeline_id = :pid")
-        params["pid"] = pipeline_id
+        params["pid"] = str(pipeline_id)
     if stage_id:
         clauses.append("d.stage_id = :sid")
-        params["sid"] = stage_id
+        params["sid"] = str(stage_id)
     if owner_id:
         clauses.append("d.owner_id = :oid")
-        params["oid"] = owner_id
+        params["oid"] = str(owner_id)
     if status == "open":
         clauses.append("s.stage_kind IN ('initial', 'normal')")
     elif status in ("won", "lost"):
@@ -450,17 +533,43 @@ async def list_deals(
         params["skind"] = status
     if overdue:
         clauses.append("d.deadline_at IS NOT NULL AND d.deadline_at < now() AND d.closed_at IS NULL")
-    if q.strip():
-        clauses.append("(d.title ILIKE :q OR d.subject ILIKE :q)")
-        params["q"] = f"%{q.strip()}%"
+    search = q.strip()
+    if search:
+        tables += """
+            CROSS JOIN LATERAL (
+                SELECT d.deadline_at AT TIME ZONE (
+                    SELECT COALESCE(max(name), 'UTC') FROM pg_timezone_names WHERE name = :search_timezone
+                ) AS local_deadline
+            ) AS dates
+        """
+        clauses.append(DEAL_SEARCH_CONDITION)
+        params.update(
+            search=_search_pattern(search),
+            amount_search=_search_pattern("".join(search.replace(",", ".").split())),
+            search_timezone=search_timezone,
+        )
 
+    for key, condition, value in (
+        ("amount_min", "d.amount >= :amount_min", amount_min),
+        ("amount_max", "d.amount <= :amount_max", amount_max),
+        ("deadline_from", "d.deadline_at >= :deadline_from", deadline_from),
+        ("deadline_to", "d.deadline_at < :deadline_to", deadline_to),
+    ):
+        if value is not None:
+            clauses.append(condition)
+            params[key] = value
+
+    order_by = "d.sort_order ASC, d.updated_at DESC"
+    if sort_by:
+        if sort_by == "owner":
+            params["owner_names"] = json.dumps(await _owner_names_for_sort(authorization))
+        direction = "DESC" if sort_dir == "desc" else "ASC"
+        order_by = f"{DEAL_SORT_COLUMNS[sort_by]} {direction} NULLS LAST"
     rows = await database.fetch_all(
         f"""SELECT d.*, s.name AS stage_name, s.stage_kind, s.color AS stage_color, p.name AS pipeline_name
-            FROM deals_schema.deals d
-            JOIN deals_schema.pipeline_stages s ON s.stage_id = d.stage_id
-            JOIN deals_schema.pipelines p ON p.pipeline_id = d.pipeline_id
+            {tables}
             WHERE {' AND '.join(clauses)}
-            ORDER BY d.sort_order ASC, d.updated_at DESC
+            ORDER BY {order_by}, d.deal_id ASC
             LIMIT :limit OFFSET :offset""",
         params,
     )

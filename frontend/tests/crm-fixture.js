@@ -100,7 +100,25 @@ export function crmFixture() {
       data.users.push(user);
       return response(user, 201);
     }
-    if (path === "/api/users") return collection(data.users, q);
+    if (path === "/api/users") return collection(data.users.filter((record) => !record.deleted_at), q);
+    if (path === "/api/users/deleted") return response({
+      items: data.users.filter((record) => record.deleted_at && Date.parse(record.expires_at) > Date.now()),
+    });
+    const restore = match(path, /^\/api\/users\/([^/]+)\/restore$/);
+    if (method === "POST" && restore) {
+      const record = data.users.find(({ user_id }) => user_id === restore[1]);
+      if (!record?.deleted_at || Date.parse(record.expires_at) <= Date.now()) return none();
+      record.is_active = true;
+      delete record.deleted_at;
+      delete record.expires_at;
+      assignments(record, { role_ids: [], department_ids: [] });
+      record.permissions = {};
+      if (data.company.director_user_id === record.user_id) data.company.director_user_id = null;
+      for (const department of data.departments) {
+        if (department.head_user_id === record.user_id) department.head_user_id = null;
+      }
+      return response({ status: "restored", user_id: record.user_id, is_active: record.is_active });
+    }
     if (path === "/api/users/profile") {
       if (method === "PATCH") {
         const { profile_data, ...profile } = body;
@@ -110,6 +128,16 @@ export function crmFixture() {
       return response({ ...user, profile_fields: (user.profile_fields ?? []).filter((field) => !requiredWorkFields.has(field)) });
     }
     const employee = match(path, /^\/api\/users\/([^/]+)$/);
+    if (method === "DELETE" && employee) {
+      const record = data.users.find(({ user_id }) => user_id === employee[1]);
+      if (!record || record.deleted_at) return none();
+      const deletedAt = Date.now();
+      Object.assign(record, {
+        is_active: false, deleted_at: new Date(deletedAt).toISOString(),
+        expires_at: new Date(deletedAt + 7 * 86400000).toISOString(),
+      });
+      return response({ status: "deleted", user_id: record.user_id, delivery_status: "skipped" });
+    }
     if (method === "GET" && employee) {
       const record = data.users.find(({ user_id }) => user_id === employee[1]);
       if (!record) return none();
@@ -267,6 +295,11 @@ export function crmFixture() {
       return response({ status: "deleted" });
     }
 
+    if (path === "/api/deals/filter-options") {
+      const distinct = new Map(data.deals.map(({ pipeline_id, pipeline_name, stage_id, stage_name }) =>
+        [stage_id, { pipeline_id, pipeline_name, stage_id, stage_name }]));
+      return response({ items: [...distinct.values()] });
+    }
     if (path === "/api/deals/preferences/fields") return response(body || { visible_fields: ["subject", "amount", "deadline_at", "company_id", "contract_url"] });
     const resources = match(path, /^\/api\/(deals|contacts|companies)(?:\/([^/]+))?(?:\/([^/]+))?$/);
     if (resources) {
@@ -279,10 +312,61 @@ export function crmFixture() {
       }
       if (!id && method === "GET") {
         const search = q.get("q")?.toLowerCase();
-        const rows = records.filter((item) => (!search || JSON.stringify(item).toLowerCase().includes(search))
-          && (!q.get("pipeline_id") || item.pipeline_id === q.get("pipeline_id"))
-          && (!q.get("stage_id") || item.stage_id === q.get("stage_id"))
-          && (q.get("status") !== "open" || !item.closed_at));
+        const sortBy = q.get("sort_by");
+        const direction = q.get("sort_dir") === "desc" ? -1 : 1;
+        if (type !== "deals") {
+          const rows = records.filter((item) => !search || JSON.stringify(item).toLowerCase().includes(search));
+          if (sortBy) {
+            const value = (item) => type === "contacts" && sortBy === "name"
+              ? [item.last_name, item.first_name, item.middle_name].filter(Boolean).join(" ") : item[sortBy];
+            rows.sort((a, b) => {
+              const first = value(a);
+              const second = value(b);
+              if (!first || !second) return Number(!first) - Number(!second);
+              return direction * String(first).localeCompare(second, "ru");
+            });
+          }
+          return collection(rows, q);
+        }
+        const status = q.get("status");
+        const timeZone = q.get("search_timezone") || "UTC";
+        const searchAmount = search?.replace(",", ".").replace(/\s/g, "");
+        function matchesDealSearch(item) {
+          if (!search) return true;
+          const dateText = item.deadline_at ? [
+            new Date(item.deadline_at).toLocaleDateString("ru-RU", { day: "numeric", month: "short", year: "numeric", timeZone }),
+            new Date(item.deadline_at).toLocaleDateString("ru-RU", { timeZone }),
+            item.deadline_at.slice(0, 10),
+          ] : [];
+          const currency = item.currency === "RUB" ? [item.currency, "₽"] : [item.currency];
+          const amounts = currency.flatMap((symbol) => [`${Number(item.amount)}${symbol}`, `${Number(item.amount).toFixed(2)}${symbol}`]);
+          return [item.title, item.subject, item.pipeline_name, item.stage_name, ...dateText]
+            .join(" ").toLowerCase().includes(search) || amounts.join(" ").toLowerCase().includes(searchAmount);
+        }
+        const rows = records.filter((item) => (
+          matchesDealSearch(item)
+          && (!q.has("pipeline_id") || item.pipeline_id === q.get("pipeline_id"))
+          && (!q.has("stage_id") || item.stage_id === q.get("stage_id"))
+          && (!q.has("owner_id") || item.owner_id === q.get("owner_id"))
+          && (status === "open" ? ["initial", "normal"].includes(item.stage_kind) : !["won", "lost"].includes(status) || item.stage_kind === status)
+          && (!q.has("overdue") || (item.deadline_at && Date.parse(item.deadline_at) < Date.now() && !item.closed_at))
+          && (!q.has("amount_min") || Number(item.amount) >= Number(q.get("amount_min")))
+          && (!q.has("amount_max") || Number(item.amount) <= Number(q.get("amount_max")))
+          && (!q.has("deadline_from") || Date.parse(item.deadline_at) >= Date.parse(q.get("deadline_from")))
+          && (!q.has("deadline_to") || Date.parse(item.deadline_at) < Date.parse(q.get("deadline_to")))
+        ));
+        const sortField = { title: "title", pipeline: "pipeline_name", stage: "stage_name", amount: "amount", deadline: "deadline_at", owner: "owner_id" }[sortBy];
+        if (sortField) {
+          const value = (row) => sortBy === "owner"
+            ? data.users.find((user) => user.user_id === row.owner_id)?.full_name : row[sortField];
+          rows.sort((a, b) => {
+            const first = value(a);
+            const second = value(b);
+            if (first == null || second == null) return Number(first == null) - Number(second == null);
+            const order = sortField === "amount" ? Number(first) - Number(second) : String(first).localeCompare(second, "ru");
+            return direction * order || a.deal_id.localeCompare(b.deal_id);
+          });
+        }
         return collection(rows, q);
       }
       if (!id && method === "POST") {

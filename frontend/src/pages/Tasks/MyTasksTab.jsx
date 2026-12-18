@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { api, can } from "../../api/client";
 import RequestState from "../../components/RequestState/RequestState";
+import SearchInput from "../../components/SearchInput/SearchInput";
 import { useApiResource } from "../../hooks/useApiResource";
 import { usePagedCollection } from "../../hooks/usePagedCollection";
 import { useSubmit } from "../../hooks/useSubmit";
@@ -65,10 +66,7 @@ export default function MyTasksTab({
     <div className="form-stack">
       <div className="tasks-toolbar">
         <div className="tasks-search-wrap">
-          <input
-            type="search"
-            className="input tasks-search-input"
-            placeholder="Поиск по моим задачам…"
+          <SearchInput
             aria-label="Поиск по моим задачам"
             value={search}
             onChange={(e) => setSearch(e.target.value)}

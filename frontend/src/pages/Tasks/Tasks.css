@@ -61,10 +61,6 @@
   min-width: 240px;
 }
 
-.tasks-search-input {
-  max-width: 320px;
-}
-
 /* Плавные сворачиваемые категории в Моих задачах */
 .task-categories {
   display: grid;
@@ -611,10 +607,6 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-}
-
-.board-search-input {
-  width: 210px;
 }
 
 .board-members-pill {

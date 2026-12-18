@@ -1,44 +1,82 @@
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
+
+const INITIAL_METRICS = { xRange: 0, yRange: 0, xThumb: 100, yThumb: 100, frozenWidth: 0, frozenHeight: 0, width: 0 };
+
+function thumbPercent(viewSize, range) {
+  return range ? 100 * Math.max(0, viewSize) / (Math.max(0, viewSize) + range) : 100;
+}
+
+function readPosition(element) {
+  return { x: Math.round(element.scrollLeft), y: Math.round(element.scrollTop) };
+}
 
 export default function PermissionTableViewport({ children }) {
   const viewport = useRef(null);
-  const [position, setPosition] = useState(0);
-  const [metrics, setMetrics] = useState({ range: 0, thumbWidth: 100, nativeHeight: 0 });
+  const [position, setPosition] = useState({ x: 0, y: 0 });
+  const [metrics, setMetrics] = useState(INITIAL_METRICS);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const element = viewport.current;
+    const table = element.firstElementChild;
+    const header = table.tHead;
+    const label = header.rows[0].cells[0];
+
     function measure() {
+      const frozenWidth = label.offsetWidth;
+      const frozenHeight = header.offsetHeight;
+      const xRange = element.scrollWidth - element.clientWidth;
+      const yRange = element.scrollHeight - element.clientHeight;
       setMetrics({
-        range: element.scrollWidth - element.clientWidth,
-        thumbWidth: element.scrollWidth ? 100 * element.clientWidth / element.scrollWidth : 100,
-        nativeHeight: element.offsetHeight - element.clientHeight,
+        xRange,
+        yRange,
+        xThumb: thumbPercent(element.clientWidth - frozenWidth, xRange),
+        yThumb: thumbPercent(element.clientHeight - frozenHeight, yRange),
+        frozenWidth,
+        frozenHeight,
+        width: element.clientWidth,
       });
-      setPosition(Math.round(element.scrollLeft));
+      setPosition(readPosition(element));
     }
 
     const observer = new ResizeObserver(measure);
-    observer.observe(element);
-    observer.observe(element.firstElementChild);
+    for (const target of [element, table, header, label]) observer.observe(target);
     measure();
     return () => observer.disconnect();
   }, []);
 
+  function scroll(property, nextPosition) {
+    const element = viewport.current;
+    element[property] = nextPosition;
+    setPosition(readPosition(element));
+  }
+
   return (
-    <div className="perm-table-frame">
-      <div className="perm-table-wrap" ref={viewport}
-        onScroll={(event) => setPosition(Math.round(event.currentTarget.scrollLeft))}>
-        {children}
+    <div className="perm-table-frame" style={{
+      "--perm-sticky-width": `${metrics.frozenWidth}px`,
+      "--perm-sticky-height": `${metrics.frozenHeight}px`,
+      "--perm-sticky-width-limit": metrics.width ? `${Math.floor(metrics.width * 0.58)}px` : undefined,
+      "--perm-scroll-gutter": metrics.yRange > 0 ? "16px" : "0px",
+    }}>
+      <div className="perm-table-body">
+        <div className="perm-table-wrap" ref={viewport}
+          onScroll={(event) => setPosition(readPosition(event.currentTarget))}>
+          {children}
+        </div>
+        {metrics.yRange > 0 && (
+          <div className="perm-scrollbar perm-scrollbar-vertical">
+            <input type="range" aria-label="Вертикальная прокрутка ролей" aria-orientation="vertical"
+              min={0} max={metrics.yRange} value={Math.min(position.y, metrics.yRange)}
+              style={{ "--perm-scroll-thumb": `${metrics.yThumb}%` }}
+              onChange={(event) => scroll("scrollTop", event.currentTarget.valueAsNumber)} />
+          </div>
+        )}
       </div>
-      {metrics.range > 0 && (
-        <div className="perm-scrollbar" style={{ marginTop: -metrics.nativeHeight }}>
+      {metrics.xRange > 0 && (
+        <div className="perm-scrollbar perm-scrollbar-horizontal">
           <input type="range" aria-label="Горизонтальная прокрутка ролей"
-            min={0} max={metrics.range} value={Math.min(position, metrics.range)}
-            style={{ "--perm-scroll-thumb": `${metrics.thumbWidth}%` }}
-            onChange={(event) => {
-              const nextPosition = event.currentTarget.valueAsNumber;
-              viewport.current.scrollLeft = nextPosition;
-              setPosition(nextPosition);
-            }} />
+            min={0} max={metrics.xRange} value={Math.min(position.x, metrics.xRange)}
+            style={{ "--perm-scroll-thumb": `${metrics.xThumb}%` }}
+            onChange={(event) => scroll("scrollLeft", event.currentTarget.valueAsNumber)} />
         </div>
       )}
     </div>

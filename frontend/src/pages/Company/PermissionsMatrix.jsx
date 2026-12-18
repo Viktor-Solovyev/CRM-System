@@ -6,6 +6,7 @@ import Icon from "../../components/Icon/Icon";
 import ConfirmAction from "../../components/Modal/ConfirmAction";
 import Modal from "../../components/Modal/Modal";
 import RequestState from "../../components/RequestState/RequestState";
+import SearchInput from "../../components/SearchInput/SearchInput";
 import { useSubmit } from "../../hooks/useSubmit";
 import { expandPermissions, PERMISSION_SECTIONS, togglePermissionWithCascade } from "../../utils/permissions";
 import { toast } from "../../utils/toast";
@@ -162,10 +163,9 @@ function RoleAssignmentsModal({ role, users, departments, onClose, onSaved }) {
           toast("Назначения роли сохранены");
         });
       }}>
-        <input
-          type="search"
-          className="input input-sm"
-          placeholder="Найти отдел или сотрудника..."
+        <SearchInput
+          className="input-sm"
+          aria-label="Найти отдел или сотрудника"
           value={query}
           onChange={(event) => setQuery(event.target.value)}
         />

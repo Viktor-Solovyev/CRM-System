@@ -1,0 +1,22 @@
+.data-table th.sort-column { padding: 0; }
+
+.sort-column-button {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  text-align: left;
+  gap: 8px;
+  width: 100%;
+  min-height: 44px;
+  padding: 9px 14px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  white-space: nowrap;
+}
+.sort-column-button .icon { flex: none; color: var(--text-3); }
+.sort-column-button:hover { background: color-mix(in srgb, var(--surface-3) 55%, transparent); }
+.sort-column-button:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; }
+.sort-column-button:is(:hover, :focus-visible) .icon { color: currentColor; }
+.sort-column-button.is-sorted .icon { color: var(--accent-text); }

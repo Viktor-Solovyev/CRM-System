@@ -405,17 +405,19 @@ test("сценарий защиты на реальном API с Kafka и WebSoc
 
       await admin.goto("/company?tab=employees");
       const row = admin.getByRole("row").filter({ hasText: employeeEmail });
-      await row.getByRole("button", { name: "Деактивировать", exact: true }).click();
-      const confirmation = admin.getByRole("dialog", { name: "Деактивация сотрудника" });
-      await confirmation.getByRole("button", { name: "Деактивировать", exact: true }).click();
-      await expect(row).toContainText("Деактивирован");
+      await row.getByRole("button", { name: "Удалить", exact: true }).click();
+      const confirmation = admin.getByRole("dialog", { name: "Удаление сотрудника" });
+      await confirmation.getByRole("button", { name: "Удалить", exact: true }).click();
+      await expect(row).toHaveCount(0);
       await expect(admin.getByRole("status").filter({ hasText: "Преемник" })).toContainText(adminUser.full_name);
       await expect.poll(async () => (await adminSession.get(`/api/deals/${openDealId}`)).owner_id).toBe(adminUser.user_id);
       await expect.poll(async () => (await adminSession.get(`/api/tasks/${taskId}`)).assignee_user_id).toBe(adminUser.user_id);
       const closed = await adminSession.get(`/api/deals/${dealId}`);
       expect(closed).toMatchObject({ owner_id: firstUser.user_id, stage_kind: "won", closed_at: expect.any(String) });
       await admin.reload();
-      await expect(row).toContainText("Деактивирован");
+      await expect(row).toHaveCount(0);
+      await admin.getByRole("button", { name: "Архив удалённых", exact: true }).click();
+      await expect(admin.getByRole("row").filter({ hasText: employeeEmail }).getByRole("button", { name: "Восстановить" })).toBeVisible();
       await first.reload();
       await expect(first.getByRole("heading", { name: "Вход в CRM" })).toBeVisible();
     });
