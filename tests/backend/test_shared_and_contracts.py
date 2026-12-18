@@ -1,10 +1,13 @@
+import asyncio
 import json
 import sys
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
+from fastapi import HTTPException
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
 BACKEND_DIR = ROOT_DIR / "backend"
@@ -23,6 +26,111 @@ from microservices.shared.domain_logic import (
     resolve_hierarchy_successor,
 )
 from microservices.shared.events import build_event_envelope
+
+
+def test_profile_always_shows_work_details_and_keeps_document_fields_private(monkeypatch):
+    from microservices.auth_service import main as auth
+
+    user = {
+        "user_id": "employee",
+        "full_name": "Сотрудник",
+        "email": "employee@example.test",
+        "avatar": None,
+        "is_active": True,
+        "roles": [{"role_id": "manager", "name": "Менеджер"}],
+        "departments": [{"department_id": "sales", "name": "Продажи"}],
+    }
+    details = {
+        "profile_fields": None,
+        "profile_data": {"city": "Казань", "nickname": "Регата", "employee_number": "CRM-17"},
+        "position": "Менеджер",
+        "birth_date": None,
+        "work_phone": "",
+        "about": "",
+        "share_birth_date": False,
+        "created_at": None,
+    }
+    monkeypatch.setattr(auth, "_load_user_context", AsyncMock(return_value=user))
+    monkeypatch.setattr(auth.database, "fetch_one", AsyncMock(return_value=details))
+
+    own = asyncio.run(auth._load_employee_profile("employee", own=True))
+    public = asyncio.run(auth._load_employee_profile("employee"))
+    assert own["profile_fields"] == public["profile_fields"] == []
+    assert own["position"] == public["position"] == "Менеджер"
+    assert own["roles"] == public["roles"] == user["roles"]
+    assert own["departments"] == public["departments"] == user["departments"]
+    assert public["profile_data"] == {}
+
+    update = auth.ProfileUpdateRequest(
+        profile_fields=["position", "roles", "departments", "city", "nickname", "employee_number"],
+        profile_data={"nickname": "Регата"},
+    )
+    details["profile_fields"] = json.dumps(update.profile_fields)
+    own = asyncio.run(auth._load_employee_profile("employee", own=True))
+    public = asyncio.run(auth._load_employee_profile("employee"))
+    assert own["profile_fields"] == ["city", "nickname", "employee_number"]
+    assert own["profile_data"]["employee_number"] == "CRM-17"
+    assert public["profile_fields"] == ["city", "nickname"]
+    assert public["profile_data"] == {"city": "Казань", "nickname": "Регата"}
+
+
+def test_employee_assignment_details_require_organization_management(monkeypatch):
+    from microservices.auth_service import main as auth
+
+    target, role, department = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    fetch = AsyncMock(return_value={"role_ids": [role], "department_ids": [department]})
+    monkeypatch.setattr(auth.database, "fetch_one", fetch)
+    viewer = auth.CurrentUser(str(uuid.uuid4()), "viewer@example.test", "Сотрудник")
+    with pytest.raises(HTTPException) as forbidden:
+        asyncio.run(auth.get_user_assignments(target, viewer))
+    assert forbidden.value.status_code == 403
+    fetch.assert_not_awaited()
+
+    manager = auth.CurrentUser(str(uuid.uuid4()), "manager@example.test", "Администратор", permissions={"org.manage": True})
+    assert asyncio.run(auth.get_user_assignments(target, manager)) == {
+        "role_ids": [str(role)], "department_ids": [str(department)],
+    }
+    query, params = fetch.await_args.args
+    assert "auth_schema.user_roles" in query
+    assert "auth_schema.user_departments" in query
+    assert params == {"uid": str(target)}
+
+
+@pytest.mark.parametrize(("channel", "field", "address", "destination"), [
+    ("email", "email", " New.Employee@example.test ", "new.employee@example.test"),
+    ("sms", "phone", "+7 900 111-22-33", "+79001112233"),
+])
+def test_registration_invitation_assigns_the_basic_role_on_the_server(monkeypatch, channel, field, address, destination):
+    from microservices.auth_service import main as auth
+
+    inviter = auth.CurrentUser(
+        user_id=str(uuid.uuid4()), email="inviter@example.test",
+        full_name="Руководитель", permissions={"users.invite": True},
+    )
+    monkeypatch.setattr(auth.database, "fetch_one", AsyncMock(return_value=None))
+    save_invite = AsyncMock()
+    monkeypatch.setattr(auth.database, "execute", save_invite)
+    deliver = AsyncMock(return_value="sent")
+    monkeypatch.setattr(auth, "deliver_invite", deliver)
+
+    invite = asyncio.run(auth.create_invite(auth.InviteCreateRequest(
+        channel=channel, basic_access=True, **{field: address},
+    ), inviter))
+    stored = save_invite.await_args.args[1]
+    assert json.loads(stored["rids"]) == [auth.BASIC_EMPLOYEE_ROLE_ID]
+    assert json.loads(stored["dids"]) == []
+    assert stored["email"] == (destination if channel == "email" else None)
+    assert invite["delivery_status"] == "sent"
+    deliver.assert_awaited_once_with(channel, destination, invite["invite_url"], 72)
+    assert auth.BASIC_EMPLOYEE_PERMISSIONS["tasks.work_own"]
+    assert not {"*", "org.manage", "users.invite"} & auth.BASIC_EMPLOYEE_PERMISSIONS.keys()
+
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(auth.create_invite(auth.InviteCreateRequest(
+            channel=channel, basic_access=True, role_ids=[uuid.uuid4()], **{field: address},
+        ), inviter))
+    assert error.value.status_code == 422
+    assert save_invite.await_count == 1
 
 
 def test_sort_order_midpoint_and_rebalance():

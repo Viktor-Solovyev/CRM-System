@@ -2,6 +2,8 @@ import { useState } from "react";
 import { api } from "../../api/client";
 import CheckboxGroup from "../../components/CheckboxGroup/CheckboxGroup";
 import Modal from "../../components/Modal/Modal";
+import RequestState from "../../components/RequestState/RequestState";
+import { useApiResource } from "../../hooks/useApiResource";
 import { useSubmit } from "../../hooks/useSubmit";
 import { toast } from "../../utils/toast";
 
@@ -27,31 +29,42 @@ export function AssignmentFields({ roles, departments, value, onChange }) {
 }
 
 export default function UserAssignments({ user, roles, departments, onClose, onSaved }) {
-  const [value, setValue] = useState(() => ({
-    role_ids: user.direct_role_ids ?? user.role_ids ?? (user.roles || []).map((role) => role.role_id),
-    department_ids: user.department_ids ?? (user.departments || []).map((department) => department.department_id),
-  }));
+  const path = `/api/org/users/${encodeURIComponent(user.user_id)}/assignments`;
+  const assignmentsRequest = useApiResource(path);
+  const rolesRequest = useApiResource(roles ? null : "/api/org/roles");
+  const departmentsRequest = useApiResource(departments ? null : "/api/org/departments");
+  const [draft, setDraft] = useState(null);
   const { pending, error, submit } = useSubmit();
   const close = () => { if (!pending) onClose(); };
+  const value = draft ?? assignmentsRequest.data;
+  const roleOptions = roles ?? rolesRequest.data?.items;
+  const departmentOptions = departments ?? departmentsRequest.data?.items;
+  const requests = [assignmentsRequest, rolesRequest, departmentsRequest];
+  const requestErrors = requests.filter((request) => request.error);
+  const ready = value && roleOptions && departmentOptions && !requestErrors.length;
 
   return (
     <Modal title={`Назначения · ${user.full_name}`} onClose={close}>
-      <form className="form-stack" onSubmit={(event) => {
+      {requestErrors.map((request) => <RequestState key={requests.indexOf(request)} request={request} />)}
+      {!ready && !requestErrors.length && <p className="muted" role="status">Загрузка назначений…</p>}
+      {ready && <form className="form-stack" onSubmit={(event) => {
         event.preventDefault();
         submit(async () => {
-          const userContext = await api(`/api/org/users/${user.user_id}/assignments`, { method: "PUT", body: value });
+          const userContext = await api(path, { method: "PUT", body: value });
           onSaved(userContext);
           onClose();
           toast("Назначения сохранены");
         });
       }}>
-        <AssignmentFields roles={roles} departments={departments} value={value} onChange={setValue} />
+        <fieldset className="form-fieldset" disabled={pending}>
+          <AssignmentFields roles={roleOptions} departments={departmentOptions} value={value} onChange={setDraft} />
+        </fieldset>
         {error && <p className="notice notice-error" role="alert">{error}</p>}
         <div className="form-actions">
           <button type="button" className="btn" onClick={close} disabled={pending}>Отмена</button>
           <button className="btn btn-primary" disabled={pending}>Сохранить</button>
         </div>
-      </form>
+      </form>}
     </Modal>
   );
 }

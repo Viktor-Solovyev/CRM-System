@@ -26,11 +26,11 @@ function handoverMessage(result, names) {
 }
 
 export default function Company({
-  tab, departmentId, onTabChange, canManage, canInvite, currentUserId, onCurrentUserChanged,
+  tab, departmentId, onTabChange, canManage, canInvite, currentUserId, assignmentsRevision, onAssignmentsChanged, onCurrentUserChanged,
 }) {
-  const usersRequest = useApiResource("/api/users");
+  const usersRequest = useApiResource("/api/users", assignmentsRevision);
   const departmentsRequest = useApiResource("/api/org/departments");
-  const rolesRequest = useApiResource("/api/org/roles");
+  const rolesRequest = useApiResource("/api/org/roles", assignmentsRevision);
   const companyRequest = useApiResource("/api/org/company");
   const users = usersRequest.data?.items || [];
   const departments = departmentsRequest.data?.items || [];
@@ -84,6 +84,8 @@ export default function Company({
 
       {tab === "roles" && (
         <PermissionsMatrix
+          key={currentUserId}
+          currentUserId={currentUserId}
           rolesRequest={rolesRequest}
           users={users}
           departments={departments}
@@ -200,7 +202,7 @@ export default function Company({
         users={users} canManage={canManage} onClose={() => setInviting(false)}
         onOrganizationChanged={() => { usersRequest.reload(); departmentsRequest.reload(); }} />}
       {assignmentUser && <UserAssignments user={assignmentUser} roles={roles} departments={departments}
-        onClose={() => setAssignmentUser(null)} onSaved={(updated) => { usersRequest.reload(); onCurrentUserChanged?.(updated); }} />}
+        onClose={() => setAssignmentUser(null)} onSaved={onAssignmentsChanged} />}
       {companyEditor && <CompanyDirectorEditor directorUserId={directorUserId} users={users}
         onClose={() => setCompanyEditor(false)} onSaved={() => {
           companyRequest.reload();

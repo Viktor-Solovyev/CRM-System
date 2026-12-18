@@ -5,13 +5,16 @@ export function crmFixture() {
     { column_id: "done", name: "Готово", status_code: "done" },
   ];
   const permission = { "deals.view": true, "deals.edit": true, "contacts.view": true, "contacts.edit": true, "tasks.view": true, "tasks.create": true };
+  const basicPermissions = { "tasks.work_own": true, "boards.view": true, "pipelines.view": true, "deals.work_own": true, "contacts.view": true };
   const admin = { user_id: "admin", full_name: "Демо Администратор", email: "admin@demo.example", is_active: true, permissions: { "*": true }, role_ids: ["manager"], roles: [], departments: [] };
   const staff = { user_id: "staff", full_name: "Демо Менеджер", email: "staff@demo.example", is_active: true, permissions: permission, role_ids: ["manager"], roles: [], departments: [] };
+  const requiredWorkFields = new Set(["position", "roles", "departments"]);
   const data = {
     users: [admin, staff],
     roles: [
       { role_id: "manager", name: "Менеджер", is_system: true, permissions: permission },
       { role_id: "lawyer", name: "Юрист", is_system: false, permissions: { "tasks.view": true } },
+      { role_id: "basic", name: "Базовый доступ", is_system: true, permissions: basicPermissions },
     ],
     departments: [{ department_id: "sales", name: "Продажи" }, { department_id: "support", name: "Поддержка" }],
     company: { director_user_id: "admin" },
@@ -69,6 +72,8 @@ export function crmFixture() {
   function assignments(user, body) {
     user.role_ids = [...body.role_ids];
     user.department_ids = [...body.department_ids];
+    user.direct_role_ids = [...body.role_ids];
+    user.direct_department_ids = [...body.department_ids];
     user.roles = data.roles.filter((role) => user.role_ids.includes(role.role_id));
     user.departments = data.departments.filter((department) => user.department_ids.includes(department.department_id));
     return user;
@@ -94,16 +99,25 @@ export function crmFixture() {
     }
     if (path === "/api/users") return collection(data.users, q);
     if (path === "/api/users/profile") {
-      if (method === "PATCH") Object.assign(user, body);
-      return response(user);
+      if (method === "PATCH") {
+        const { profile_data, ...profile } = body;
+        Object.assign(user, profile);
+        if (profile_data) user.profile_data = { ...user.profile_data, ...profile_data };
+      }
+      return response({ ...user, profile_fields: (user.profile_fields ?? []).filter((field) => !requiredWorkFields.has(field)) });
     }
     const employee = match(path, /^\/api\/users\/([^/]+)$/);
     if (method === "GET" && employee) {
       const record = data.users.find(({ user_id }) => user_id === employee[1]);
       if (!record) return none();
-      const card = Object.fromEntries(["user_id", "full_name", "email", "avatar", "is_active", "roles",
-        "departments", "position", "work_phone", "about"].map((field) => [field, record[field]]));
-      return response({ ...card, ...(record.share_birth_date ? { birth_date: record.birth_date } : {}) });
+      const privateFields = ["document_name", "employee_number", "contract_number", "document_note"];
+      const fields = (record.profile_fields ?? []).filter((field) => !requiredWorkFields.has(field) && !privateFields.includes(field));
+      const card = Object.fromEntries(["user_id", "full_name", "email", "avatar", "is_active",
+        ...requiredWorkFields, ...["work_phone", "about"].filter((field) => fields.includes(field))]
+        .map((field) => [field, record[field]]));
+      const profile_data = Object.fromEntries(Object.entries(record.profile_data || {}).filter(([key]) => fields.includes(key)));
+      return response({ ...card, profile_fields: fields, profile_data,
+        ...(record.share_birth_date && fields.includes("birth_date") ? { birth_date: record.birth_date } : {}) });
     }
     if (path === "/api/org/roles") {
       if (method === "GET") return collection(data.roles, q);
@@ -174,7 +188,8 @@ export function crmFixture() {
     }
     if (path === "/api/auth/invites" && method === "POST") {
       const id = `invite-${data.invites.size + 1}`;
-      data.invites.set(id, { ...body, email: body.email || null });
+      data.invites.set(id, { ...body, email: body.email || null, role_ids: body.basic_access ? ["basic"] : body.role_ids || [],
+        department_ids: body.department_ids || [] });
       return response({ invite_path: `/invite/${id}`, delivery_status: body.channel === "link" ? "link" : "sent" }, 201);
     }
     const invite = match(path, /^\/api\/auth\/invites\/([^/]+)(?:\/(accept))?$/);
@@ -183,13 +198,23 @@ export function crmFixture() {
       if (!inviteData) return none();
       if (!invite[2]) return response(inviteData);
       const newUser = assignments({
-        user_id: "invited", email: inviteData.email || body.email, full_name: body.full_name, is_active: true, permissions: permission,
+        user_id: "invited", email: inviteData.email || body.email, full_name: body.full_name, is_active: true,
+        permissions: inviteData.basic_access ? basicPermissions : permission,
       }, inviteData);
       data.users.push(newUser);
       return response({ access_token: newUser.user_id, user: newUser }, 201);
     }
     const assignment = match(path, /^\/api\/org\/users\/([^/]+)\/assignments$/);
-    if (assignment) return response(assignments(data.users.find((item) => item.user_id === assignment[1]), body));
+    if (assignment) {
+      if (!user.permissions?.["*"] && !user.permissions?.["org.manage"]) return none(403, "Недостаточно прав");
+      const employee = data.users.find((item) => item.user_id === assignment[1]);
+      if (!employee?.is_active) return none();
+      if (method === "GET") return response({
+        role_ids: employee.direct_role_ids ?? employee.role_ids ?? [],
+        department_ids: employee.direct_department_ids ?? employee.department_ids ?? [],
+      });
+      return response(assignments(employee, body));
+    }
     const department = match(path, /^\/api\/org\/departments\/([^/]+)$/);
     if (department) {
       const idx = data.departments.findIndex((item) => item.department_id === department[1]);

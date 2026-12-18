@@ -35,8 +35,7 @@ function waitForRoom(frames, room) {
 
 async function invite(admin, employee, { name, email, department, role, password }) {
   await admin.getByRole("button", { name: "Пригласить сотрудника", exact: true }).click();
-  await admin.getByText("Настройки ссылки", { exact: true }).click();
-  await admin.getByRole("textbox", { name: "Закрепить email" }).fill(email);
+  await admin.getByRole("button", { name: "Ссылка", exact: true }).click();
   await admin.getByRole("button", { name: "Выбрать отделы и роли", exact: true }).click();
   await admin.getByRole("checkbox", { name: role, exact: true }).check();
   await admin.getByRole("checkbox", { name: department, exact: true }).check();
@@ -44,6 +43,7 @@ async function invite(admin, employee, { name, email, department, role, password
   const link = admin.getByRole("link", { name: /\/invite\// });
   await expect(link).toBeVisible();
   await employee.goto(await link.getAttribute("href"));
+  await employee.getByRole("textbox", { name: "Рабочий Email" }).fill(email);
   await employee.getByLabel("ФИО", { exact: true }).fill(name);
   await employee.getByLabel(/Придумайте пароль/).fill(password);
   await employee.getByRole("button", { name: "Активировать аккаунт" }).click();

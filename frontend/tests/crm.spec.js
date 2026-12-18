@@ -6,21 +6,29 @@ test("приглашение сотрудника и сохранение все
   await fixture.setup(page);
   await page.goto("/company");
   await page.getByRole("button", { name: "Пригласить сотрудника", exact: true }).click();
-  await page.getByText("Настройки ссылки", { exact: true }).click();
-  await page.getByRole("textbox", { name: "Закрепить email" }).fill("new@demo.example");
+  const invitationDialog = page.getByRole("dialog", { name: "Пригласить сотрудника" });
+  await expect(invitationDialog.getByRole("navigation").getByRole("button")).toHaveText(["Почта/SMS", "Ссылка"]);
+  await invitationDialog.getByRole("button", { name: "Ссылка", exact: true }).click();
+  await expect(invitationDialog.getByRole("link", { name: /invite\/invite-1/ })).toBeVisible();
+  expect(fixture.data.invites.get("invite-1")).toMatchObject({ channel: "link", email: null, expires_hours: 72 });
+  await invitationDialog.getByRole("combobox", { name: "Срок действия" }).selectOption("168");
+  await expect(invitationDialog.getByRole("button", { name: "Скопировать ссылку" })).toHaveCount(0);
   await page.getByRole("button", { name: "Выбрать отделы и роли", exact: true }).click();
   await page.getByRole("checkbox", { name: "Менеджер", exact: true }).check();
   await page.getByRole("checkbox", { name: "Юрист", exact: true }).check();
   await page.getByRole("checkbox", { name: "Продажи", exact: true }).check();
   await page.getByRole("button", { name: "Создать ссылку" }).click();
-  const invite = page.getByRole("link", { name: /invite\/invite-1/ });
+  const invite = invitationDialog.getByRole("link", { name: /invite\/invite-2/ });
   await expect(invite).toBeVisible();
+  expect(fixture.data.invites.get("invite-2")).toMatchObject({
+    channel: "link", email: null, expires_hours: 168, role_ids: ["manager", "lawyer"], department_ids: ["sales"],
+  });
   const context = await browser.newContext();
   try {
     const recipient = await context.newPage();
     await fixture.setup(recipient, null);
     await recipient.goto(await invite.getAttribute("href"));
-    await expect(recipient.getByText("Активация доступа для new@demo.example")).toBeVisible();
+    await recipient.getByRole("textbox", { name: "Рабочий Email" }).fill("new@demo.example");
     await recipient.getByRole("textbox", { name: "ФИО" }).fill("Новый сотрудник");
     await recipient.getByLabel("Придумайте пароль", { exact: false }).fill("DemoExamplePass-2026");
     await recipient.getByRole("button", { name: "Активировать аккаунт" }).click();
@@ -45,57 +53,72 @@ test("приглашение сотрудника и сохранение все
   }
 });
 
-test("приглашения по почте и SMS, активация SMS-приглашения с email для входа", async ({ page, browser, baseURL }) => {
+test("смена канала доставки и активация SMS-приглашения с базовым доступом", async ({ page, browser, baseURL }) => {
   const fixture = crmFixture();
   await fixture.setup(page);
   await page.goto("/company");
   await page.getByRole("button", { name: "Пригласить сотрудника", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Пригласить сотрудника" });
-  await dialog.getByRole("button", { name: "По почте или SMS", exact: true }).click();
-  await dialog.getByRole("textbox", { name: "Email или телефон 1", exact: true }).fill("mail@demo.example");
-  await dialog.getByRole("textbox", { name: "Email или телефон 2", exact: true }).fill("+15550101010");
-  await dialog.getByRole("button", { name: "Пригласить", exact: true }).click();
-  await expect(dialog.getByText("Письмо принято к отправке.")).toBeVisible();
+  await dialog.getByRole("textbox", { name: "Рабочий email", exact: true }).fill("mail@demo.example");
+  await dialog.getByRole("button", { name: "SMS", exact: true }).click();
+  await expect(dialog.getByRole("textbox")).toHaveCount(1);
+  await dialog.getByRole("textbox", { name: "Номер телефона", exact: true }).fill("+15550101010");
+  await dialog.getByRole("button", { name: "Почта", exact: true }).click();
+  await expect(dialog.getByRole("textbox", { name: "Рабочий email", exact: true })).toHaveValue("mail@demo.example");
+  await dialog.getByRole("button", { name: "SMS", exact: true }).click();
+  await expect(dialog.getByRole("textbox", { name: "Номер телефона", exact: true })).toHaveValue("+15550101010");
+  await dialog.getByRole("button", { name: "Отправить приглашение", exact: true }).click();
   await expect(dialog.getByText("SMS принято к отправке.")).toBeVisible();
-  expect(fixture.data.invites.get("invite-1")).toMatchObject({ channel: "email", email: "mail@demo.example" });
-  expect(fixture.data.invites.get("invite-2")).toMatchObject({ channel: "sms", phone: "+15550101010", email: null });
+  expect(fixture.data.invites.get("invite-1")).toMatchObject({ channel: "sms", phone: "+15550101010", email: null, role_ids: ["basic"] });
 
   const recipientContext = await browser.newContext({ baseURL });
   try {
     const recipient = await recipientContext.newPage();
     await fixture.setup(recipient, null);
-    await recipient.goto(await dialog.locator('a[href$="/invite/invite-2"]').getAttribute("href"));
+    await recipient.goto("/invite/invite-1");
     await recipient.getByRole("textbox", { name: "Рабочий Email" }).fill("sms@demo.example");
     await recipient.getByLabel("ФИО", { exact: true }).fill("Новый сотрудник");
     await recipient.getByLabel(/Придумайте пароль/).fill("DemoExamplePass-2026");
     await recipient.getByRole("button", { name: "Активировать аккаунт" }).click();
     await expect(recipient).toHaveURL(/\/deals$/);
-    expect(fixture.data.users.at(-1).email).toBe("sms@demo.example");
+    expect(fixture.data.users.at(-1)).toMatchObject({ email: "sms@demo.example", role_ids: ["basic"], department_ids: [] });
   } finally {
     await recipientContext.close();
   }
 });
 
-test("ссылка без адреса и ручная регистрация сотрудника", async ({ page }) => {
+test("письмо для самостоятельной регистрации сотрудника с базовым доступом", async ({ page, browser, baseURL }) => {
   const fixture = crmFixture();
   await fixture.setup(page);
   await page.goto("/company?tab=employees");
   await page.getByRole("button", { name: "Пригласить сотрудника", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Пригласить сотрудника" });
-  await dialog.getByRole("button", { name: "Создать ссылку", exact: true }).click();
-  await expect(dialog.getByRole("button", { name: "Скопировать ссылку" })).toBeVisible();
-  expect(fixture.data.invites.get("invite-1")).toMatchObject({ channel: "link", email: null });
+  await expect(dialog.locator("input")).toHaveCount(1);
+  await dialog.getByRole("textbox", { name: "Рабочий email", exact: true }).fill("invited@demo.example");
+  await dialog.getByRole("button", { name: "Отправить приглашение", exact: true }).click();
+  await expect(dialog.getByRole("status")).toHaveText("Письмо принято к отправке.");
+  const invitation = fixture.data.requests.find((entry) => entry.body?.basic_access);
+  expect(invitation.body).toEqual({ channel: "email", email: "invited@demo.example", basic_access: true });
+  expect(fixture.data.users).toHaveLength(2);
 
-  await dialog.getByRole("navigation").getByRole("button", { name: "Зарегистрировать", exact: true }).click();
-  await dialog.getByRole("textbox", { name: "Рабочий email", exact: true }).fill("created@demo.example");
-  await dialog.getByRole("textbox", { name: "Имя", exact: true }).fill("Анна");
-  await dialog.getByRole("textbox", { name: "Фамилия", exact: true }).fill("Соколова");
-  await dialog.getByLabel("Пароль для входа").fill("ManualExamplePass-2026");
-  await dialog.getByRole("button", { name: "Выбрать отделы и роли", exact: true }).click();
-  await dialog.getByRole("checkbox", { name: "Продажи", exact: true }).check();
-  await dialog.locator("form").getByRole("button", { name: "Зарегистрировать", exact: true }).click();
-  await expect(dialog).toBeHidden();
-  await expect(page.getByRole("row", { name: /Анна Соколова.*created@demo.example/ })).toContainText("Продажи");
+  const context = await browser.newContext({ baseURL });
+  try {
+    const recipient = await context.newPage();
+    await fixture.setup(recipient, null);
+    await recipient.goto("/invite/invite-1");
+    await expect(recipient.getByText("Активация доступа для invited@demo.example")).toBeVisible();
+    await recipient.getByLabel("ФИО", { exact: true }).fill("Анна Соколова");
+    await recipient.getByLabel(/Придумайте пароль/).fill("InviteExamplePass-2026");
+    await recipient.getByRole("button", { name: "Активировать аккаунт" }).click();
+    await expect(recipient).toHaveURL(/\/deals$/);
+    const employee = fixture.data.users.at(-1);
+    expect(employee).toMatchObject({ email: "invited@demo.example", full_name: "Анна Соколова", role_ids: ["basic"], department_ids: [] });
+    expect(employee.permissions["*"]).toBeUndefined();
+    expect(employee.permissions["org.manage"]).toBeUndefined();
+    expect(employee.permissions["tasks.work_own"]).toBe(true);
+  } finally {
+    await context.close();
+  }
 });
 
 test("карточка задачи на доске, движение со статусом и восстановление фокуса", async ({ page }) => {
@@ -444,13 +467,23 @@ test("ошибка сохранения оставляет черновик, а 
 test("профиль сохраняет данные, карточка сотрудника учитывает видимость даты рождения", async ({ page }) => {
   const fixture = crmFixture();
   const [, employee] = fixture.data.users;
-  Object.assign(employee, { birth_date: "1995-04-08", about: "Веду корпоративные продажи", position: "Менеджер по продажам" });
+  Object.assign(employee, {
+    birth_date: "1995-04-08", about: "Веду корпоративные продажи", position: "Менеджер по продажам",
+    profile_fields: ["birth_date", "about", "position"],
+  });
   fixture.data.overrides.push((method, url) => {
     if (method !== "GET" || url.pathname !== "/api/chats/messenger") return null;
     return { status: 200, json: { items: [{ chat_id: "room-1", kind: "direct", member_ids: ["admin", "staff"], unread_count: 0 }] } };
   });
   await fixture.setup(page);
   await page.goto("/profile");
+  await page.getByRole("button", { name: "Выбрать поля", exact: true }).click();
+  const picker = page.getByRole("dialog", { name: "Выбор полей профиля" });
+  for (const field of ["Дата рождения", "Рабочий телефон", "О себе"]) {
+    await picker.getByRole("checkbox", { name: field, exact: true }).check();
+  }
+  await picker.getByRole("button", { name: "Сохранить выбор" }).click();
+  await page.getByRole("button", { name: "Редактировать", exact: true }).click();
   await page.getByLabel("Дата рождения", { exact: true }).fill("1990-04-08");
   await expect(page.locator("#profile-age")).toHaveText(/\d+ (год|года|лет)/);
   await page.getByLabel("Должность").fill("Руководитель отдела");
@@ -459,6 +492,7 @@ test("профиль сохраняет данные, карточка сотр�
   await page.getByRole("button", { name: "Сохранить", exact: true }).click();
   await expect(page.getByText("Профиль обновлён")).toBeVisible();
   await page.reload();
+  await page.getByRole("button", { name: "Редактировать", exact: true }).click();
   await expect(page.getByLabel("О себе")).toHaveValue("Помогаю с внедрением CRM");
   await expect(page.getByLabel("Дата рождения", { exact: true })).toHaveValue("1990-04-08");
   await page.getByRole("checkbox", { name: "Показывать дату рождения и возраст коллегам" }).check();
@@ -491,6 +525,272 @@ test("профиль сохраняет данные, карточка сотр�
   await page.keyboard.press("Escape");
   await dialogs.getByRole("button", { name: "Открыть диалог · Демо Менеджер", exact: true }).click();
   await expect(page.getByRole("region", { name: "Переписка" })).toBeVisible();
+});
+
+test("администратор меняет прямые назначения из карточки сотрудника", async ({ page, browser, baseURL }) => {
+  const fixture = crmFixture();
+  const [, staff] = fixture.data.users;
+  Object.assign(staff, {
+    position: "Специалист по работе с клиентами",
+    role_ids: ["manager", "lawyer"], direct_role_ids: ["manager"], roles: fixture.data.roles.slice(0, 2),
+    department_ids: ["sales", "support"], direct_department_ids: ["sales"], departments: fixture.data.departments,
+    profile_fields: [],
+  });
+  await fixture.setup(page);
+  await page.goto("/company?tab=employees");
+  const row = page.getByRole("row").filter({ hasText: "staff@demo.example" });
+  await row.getByRole("button", { name: "Профиль · Демо Менеджер", exact: true }).first().click();
+  const card = page.getByRole("dialog", { name: "Профиль · Демо Менеджер", exact: true });
+  await expect(card.getByText("Специалист по работе с клиентами", { exact: true })).toBeVisible();
+  await expect(card.getByText("Менеджер, Юрист", { exact: true })).toBeVisible();
+  await expect(card.getByText("Продажи, Поддержка", { exact: true })).toBeVisible();
+  await card.getByRole("button", { name: "Изменить роли и отделы" }).click();
+  const assignments = page.getByRole("dialog", { name: "Назначения · Демо Менеджер" });
+  await expect(assignments.getByRole("checkbox", { name: "Менеджер", exact: true })).toBeChecked();
+  await expect(assignments.getByRole("checkbox", { name: "Продажи", exact: true })).toBeChecked();
+  await expect(assignments.getByRole("checkbox", { name: "Юрист", exact: true })).not.toBeChecked();
+  await expect(assignments.getByRole("checkbox", { name: "Поддержка", exact: true })).not.toBeChecked();
+  await assignments.getByRole("checkbox", { name: "Менеджер", exact: true }).uncheck();
+  await assignments.getByRole("checkbox", { name: "Базовый доступ", exact: true }).check();
+  await assignments.getByRole("checkbox", { name: "Продажи", exact: true }).uncheck();
+  await assignments.getByRole("checkbox", { name: "Поддержка", exact: true }).check();
+  await assignments.getByRole("button", { name: "Сохранить", exact: true }).click();
+  await expect(assignments).toBeHidden();
+  await expect(card).toBeVisible();
+  await expect(card.getByText("Базовый доступ", { exact: true })).toBeVisible();
+  await expect(card.getByText("Поддержка", { exact: true })).toBeVisible();
+  await expect(row).toContainText("Базовый доступ");
+  await expect(row).toContainText("Поддержка");
+  const update = fixture.data.requests.find(({ path, method }) => path === "/api/org/users/staff/assignments" && method === "PUT");
+  expect(update.body).toEqual({ role_ids: ["basic"], department_ids: ["support"] });
+  await card.getByRole("button", { name: "Изменить роли и отделы" }).click();
+  await expect(assignments.getByRole("checkbox", { name: "Базовый доступ", exact: true })).toBeChecked();
+  await expect(assignments.getByRole("checkbox", { name: "Поддержка", exact: true })).toBeChecked();
+
+  const context = await browser.newContext({ baseURL });
+  try {
+    const colleague = await context.newPage();
+    await fixture.setup(colleague, "staff");
+    await colleague.goto("/company?tab=employees");
+    await colleague.getByRole("row").filter({ hasText: "admin@demo.example" })
+      .getByRole("button", { name: "Профиль · Демо Администратор", exact: true }).first().click();
+    const publicCard = colleague.getByRole("dialog", { name: "Профиль · Демо Администратор", exact: true });
+    await expect(publicCard.getByRole("link", { name: "admin@demo.example", exact: true })).toBeVisible();
+    await expect(publicCard.getByRole("button", { name: "Изменить роли и отделы" })).toHaveCount(0);
+  } finally {
+    await context.close();
+  }
+});
+
+test("личный профиль обновляет фото, ФИО и выбранный никнейм для коллег", async ({ page, browser, baseURL }) => {
+  const fixture = crmFixture();
+  await fixture.setup(page, "staff");
+  await page.goto("/profile");
+  await page.getByRole("button", { name: "Выбрать поля", exact: true }).click();
+  const fields = page.getByRole("dialog", { name: "Выбор полей профиля" });
+  await fields.getByRole("checkbox", { name: "Никнейм" }).check();
+  await fields.getByRole("button", { name: "Сохранить выбор" }).click();
+  await page.getByRole("button", { name: "Изменить фото профиля" }).click();
+  const editor = page.getByRole("dialog", { name: "Редактировать профиль" });
+  await editor.getByRole("textbox", { name: "ФИО", exact: true }).fill("Анна Соколова");
+  await editor.getByRole("textbox", { name: "Никнейм", exact: true }).fill("Регата");
+
+  const largePhoto = await page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 560;
+    canvas.height = 420;
+    const context = canvas.getContext("2d");
+    const pixels = context.createImageData(canvas.width, canvas.height);
+    for (let offset = 0; offset < pixels.data.length; offset += 65536) {
+      crypto.getRandomValues(pixels.data.subarray(offset, offset + 65536));
+    }
+    for (let index = 3; index < pixels.data.length; index += 4) pixels.data[index] = 255;
+    context.putImageData(pixels, 0, 0);
+    return canvas.toDataURL("image/png").split(",")[1];
+  });
+  const original = Buffer.from(largePhoto, "base64");
+  expect(original.length).toBeGreaterThan(330_000);
+  await editor.getByLabel("Фотография", { exact: true }).setInputFiles({ name: "avatar.png", mimeType: "image/png", buffer: original });
+  await expect(editor.getByRole("img", { name: "Анна Соколова", exact: true })).toHaveAttribute("src", /^blob:/);
+  await editor.getByRole("button", { name: "Сохранить", exact: true }).click();
+  await expect(editor).toBeHidden();
+
+  const [, employee] = fixture.data.users;
+  expect(employee.avatar).toMatch(/^data:image\/webp;base64,/);
+  expect(employee.avatar.length).toBeLessThan(450_000);
+  await page.reload();
+  await expect(page.getByRole("main").getByRole("img", { name: "Анна Соколова", exact: true })).toHaveAttribute("src", employee.avatar);
+
+  const context = await browser.newContext({ baseURL });
+  try {
+    const colleague = await context.newPage();
+    await fixture.setup(colleague);
+    await colleague.goto("/company?tab=employees");
+    const row = colleague.getByRole("row").filter({ hasText: "staff@demo.example" });
+    await expect(row.getByRole("img", { name: "Анна Соколова", exact: true })).toHaveAttribute("src", employee.avatar);
+    await row.getByRole("button", { name: "Профиль · Анна Соколова", exact: true }).first().click();
+    const card = colleague.getByRole("dialog", { name: "Профиль · Анна Соколова" });
+    await expect(card.getByRole("img", { name: "Анна Соколова", exact: true })).toHaveAttribute("src", employee.avatar);
+    await expect(card.getByText("Регата", { exact: true })).toBeVisible();
+  } finally {
+    await context.close();
+  }
+});
+
+test("в своём профиле видны рабочие сведения и выбранные заполненные поля", async ({ page }) => {
+  const fixture = crmFixture();
+  Object.assign(fixture.data.users[0], {
+    position: "Координатор проектов",
+    roles: [fixture.data.roles[0]],
+    departments: [fixture.data.departments[0]],
+    work_phone: "+7 900 222-33-44",
+  });
+  await fixture.setup(page);
+  await page.goto("/profile");
+  const main = page.getByRole("main");
+  await expect(main.getByRole("heading", { name: "Демо Администратор" })).toBeVisible();
+  await expect(main.getByRole("link", { name: "admin@demo.example" })).toBeVisible();
+  for (const info of ["Координатор проектов", "Менеджер", "Продажи"]) {
+    await expect(main.getByText(info, { exact: true })).toBeVisible();
+  }
+  await expect(main.getByText("+7 900 222-33-44", { exact: true })).toHaveCount(0);
+
+  const overview = page.getByRole("button", { name: "Обзор", exact: true });
+  await page.getByRole("button", { name: "Работа", exact: true }).click();
+  const work = main.locator(".profile-block-work");
+  await expect(work.getByText("Должность", { exact: true })).toBeVisible();
+  await expect(work.getByText("Отделы и команды", { exact: true })).toBeVisible();
+  await expect(work.getByText("Роли", { exact: true })).toBeVisible();
+  await overview.click();
+
+  const edit = page.getByRole("button", { name: "Редактировать", exact: true });
+  const editor = page.getByRole("dialog", { name: "Редактировать профиль" });
+  await edit.click();
+  await expect(editor.getByRole("textbox", { name: "ФИО", exact: true })).toBeVisible();
+  await expect(editor.getByRole("textbox", { name: "Должность", exact: true })).toHaveValue("Координатор проектов");
+  await page.keyboard.press("Escape");
+
+  await page.getByRole("button", { name: "Настройки", exact: true }).click();
+  await expect(main.getByRole("heading", { name: "Оформление" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Переключить тему" }).click();
+  await expect(page.locator("body")).toHaveClass(/light-theme/);
+  await overview.click();
+
+  const choose = page.getByRole("button", { name: "Выбрать поля", exact: true });
+  await choose.click();
+  const picker = page.getByRole("dialog", { name: "Выбор полей профиля" });
+  const saveSelection = async () => {
+    await picker.getByRole("button", { name: "Сохранить выбор" }).click();
+    await expect(picker).toBeHidden();
+  };
+  await expect(picker.locator("input:checked")).toHaveCount(0);
+  for (const field of ["Должность", "Отделы и команды", "Роли"]) {
+    await expect(picker.getByRole("checkbox", { name: field, exact: true })).toHaveCount(0);
+  }
+  await picker.getByLabel("Навыки", { exact: true }).check();
+  await picker.getByLabel("Город", { exact: true }).check();
+  await picker.getByLabel("Табельный номер", { exact: true }).check();
+  await saveSelection();
+  await expect(main.getByRole("heading", { name: "Навыки", exact: true })).toHaveCount(0);
+  await expect(main.getByText("Не заполнено")).toHaveCount(0);
+  await edit.click();
+  await expect(editor.getByRole("textbox", { name: "Город" })).toBeVisible();
+  await expect(editor.getByRole("textbox", { name: "Рабочий телефон" })).toHaveCount(0);
+  await editor.getByRole("textbox", { name: "Должность", exact: true }).fill("Ведущий координатор проектов");
+  await editor.getByRole("textbox", { name: "Навыки", exact: true }).fill("CRM, SQL");
+  await editor.getByRole("button", { name: "Сохранить", exact: true }).click();
+  await expect(main.getByText("SQL", { exact: true })).toBeVisible();
+  await expect(main.getByText("Ведущий координатор проектов", { exact: true })).toBeVisible();
+  await expect(main.getByText("Город", { exact: true })).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Документы", exact: true }).click();
+  await expect(page).toHaveURL(/tab=documents/);
+  await expect(main.getByText("Табельный номер")).toHaveCount(0);
+  await page.getByRole("button", { name: "Заполнить поля · Данные для документов" }).click();
+  await page.getByLabel("Табельный номер", { exact: true }).fill("ВНУТР-042");
+  await page.getByRole("button", { name: "Сохранить", exact: true }).click();
+  await expect(page.getByText("ВНУТР-042", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Как видят коллеги" }).click();
+  const preview = page.getByRole("dialog", { name: /Профиль · Демо Администратор/ });
+  await expect(preview.getByText("SQL", { exact: true })).toBeVisible();
+  for (const info of ["Ведущий координатор проектов", "Менеджер", "Продажи"]) {
+    await expect(preview.getByText(info, { exact: true })).toBeVisible();
+  }
+  await expect(preview.getByText("ВНУТР-042")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await choose.click();
+  await picker.getByLabel("Навыки", { exact: true }).uncheck();
+  await saveSelection();
+  await overview.click();
+  await expect(main.getByText("SQL", { exact: true })).toHaveCount(0);
+  await page.reload();
+  await choose.click();
+  await expect(picker.getByLabel("Навыки", { exact: true })).not.toBeChecked();
+  await expect(picker.getByLabel("Город", { exact: true })).toBeChecked();
+  await picker.getByLabel("Навыки", { exact: true }).check();
+  await saveSelection();
+  await expect(main.getByText("SQL", { exact: true })).toBeVisible();
+  await edit.click();
+  await editor.getByRole("textbox", { name: "Навыки", exact: true }).clear();
+  await editor.getByRole("button", { name: "Сохранить", exact: true }).click();
+  await expect(main.getByRole("heading", { name: "Навыки", exact: true })).toHaveCount(0);
+});
+
+test("столбцы матрицы перемещаются вместе с правами и сохраняют порядок", async ({ page }) => {
+  const fixture = crmFixture();
+  fixture.data.roles.unshift({ role_id: "full", name: "Полный доступ", is_system: true, permissions: { "*": true } });
+  await fixture.setup(page);
+  await page.goto("/company?tab=roles");
+
+  const matrix = page.getByRole("region", { name: "Матрица прав доступа" });
+  const headers = matrix.locator("[data-role-column]");
+  const grip = matrix.getByRole("button", { name: "Переместить столбец · Полный доступ" });
+  const order = () => headers.evaluateAll((cells) => cells.map((cell) => cell.dataset.roleColumn));
+  await expect.poll(order).toEqual(["full", "manager", "lawyer", "basic"]);
+  const start = await grip.boundingBox();
+  const target = await headers.nth(1).boundingBox();
+  await page.mouse.move(start.x + start.width / 2, start.y + start.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(target.x + target.width / 2, start.y + start.height / 2, { steps: 10 });
+  await page.mouse.up();
+  await expect.poll(order).toEqual(["manager", "full", "lawyer", "basic"]);
+
+  await grip.press("ArrowRight");
+  await expect.poll(order).toEqual(["manager", "lawyer", "full", "basic"]);
+  const permission = matrix.getByRole("switch", { name: "Полный доступ · Работа со своими задачами", exact: true });
+  await expect(permission).toBeChecked();
+  expect(await permission.evaluate((input) => input.closest("td").cellIndex)).toBe(3);
+  expect(fixture.data.requests.some(({ method }) => method === "PATCH")).toBe(false);
+  await page.reload();
+  await expect.poll(order).toEqual(["manager", "lawyer", "full", "basic"]);
+});
+
+test("горизонтальная прокрутка матрицы закреплена у нижнего края и синхронизирована с таблицей", async ({ page }) => {
+  const fixture = crmFixture();
+  fixture.data.roles.push(...Array.from({ length: 7 }, (_, index) => ({
+    role_id: `role-${index}`, name: `Роль ${index + 1}`, permissions: {},
+  })));
+  await page.setViewportSize({ width: 1200, height: 540 });
+  await fixture.setup(page);
+  await page.goto("/company?tab=roles");
+
+  const table = page.locator(".perm-table-wrap");
+  const frame = page.locator(".perm-table-frame");
+  const bar = page.getByRole("slider", { name: "Горизонтальная прокрутка ролей" });
+  const barBottom = () => bar.evaluate((input) => input.parentElement.getBoundingClientRect().bottom);
+  await expect(bar).toBeInViewport();
+  await expect.poll(barBottom).toBeCloseTo(540, 0);
+  expect((await frame.boundingBox()).y + (await frame.boundingBox()).height).toBeGreaterThan(540);
+
+  await bar.press("End");
+  await expect.poll(() => table.evaluate((element) => element.scrollLeft))
+    .toBe(Number(await bar.getAttribute("max")));
+  await table.evaluate((element) => { element.scrollLeft = 64; });
+  await expect(bar).toHaveValue("64");
+  await page.getByRole("main").evaluate((element) => { element.scrollTop = element.scrollHeight; });
+  const frameBottom = await frame.evaluate((element) => element.getBoundingClientRect().bottom);
+  expect(frameBottom).toBeLessThan(540);
+  await expect.poll(barBottom).toBeCloseTo(frameBottom - 1, 0);
 });
 
 test("формы создания используют общую ширину и помещаются на телефоне", async ({ page }) => {

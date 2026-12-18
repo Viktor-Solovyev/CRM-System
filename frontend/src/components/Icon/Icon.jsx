@@ -36,6 +36,13 @@ const PATHS = {
   link: <path d="m10 14 4-4m-6.6 2.2-2 2a3.1 3.1 0 0 0 4.4 4.4l2-2m-.5-9.2 2-2a3.1 3.1 0 0 1 4.4 4.4l-2 2" />,
   plus: <path d="M12 5v14M5 12h14" />,
   minus: <path d="M5 12h14" />,
+  grip: <path d="M9 5h.01M15 5h.01M9 12h.01M15 12h.01M9 19h.01M15 19h.01" strokeWidth="3" />,
+  camera: (
+    <>
+      <path d="M4 7h3l2-3h6l2 3h3a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2Z" />
+      <circle cx="12" cy="13" r="3.5" />
+    </>
+  ),
   close: <path d="M6 6l12 12M18 6 6 18" />,
   check: <path d="m5 12.5 4.5 4.5L19 7.5" />,
   clock: (

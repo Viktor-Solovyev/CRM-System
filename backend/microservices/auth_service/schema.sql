@@ -18,6 +18,8 @@ ALTER TABLE auth_schema.users ADD COLUMN IF NOT EXISTS position VARCHAR(120) NOT
 ALTER TABLE auth_schema.users ADD COLUMN IF NOT EXISTS work_phone VARCHAR(40) NOT NULL DEFAULT '';
 ALTER TABLE auth_schema.users ADD COLUMN IF NOT EXISTS about VARCHAR(1000) NOT NULL DEFAULT '';
 ALTER TABLE auth_schema.users ADD COLUMN IF NOT EXISTS share_birth_date BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE auth_schema.users ADD COLUMN IF NOT EXISTS profile_data JSONB NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE auth_schema.users ADD COLUMN IF NOT EXISTS profile_fields JSONB;
 
 CREATE TABLE IF NOT EXISTS auth_schema.departments (
     department_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

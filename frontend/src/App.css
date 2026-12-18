@@ -62,9 +62,10 @@
 .notification-item strong { flex-basis: 100%; overflow-wrap: anywhere; }
 
 .app-content {
+  --app-content-padding-block: 24px;
   flex: 1;
   min-height: 0;
-  padding: 24px 28px;
+  padding: var(--app-content-padding-block) 28px;
   overflow-y: auto;
 }
 
@@ -74,6 +75,7 @@
   }
 
   .app-content {
-    padding: 16px;
+    --app-content-padding-block: 16px;
+    padding: var(--app-content-padding-block) 16px;
   }
 }

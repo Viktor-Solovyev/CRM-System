@@ -4,124 +4,133 @@ import Avatar from "../../components/Avatar/Avatar";
 import Icon from "../../components/Icon/Icon";
 import RequestState from "../../components/RequestState/RequestState";
 import { useApiResource } from "../../hooks/useApiResource";
-import { useSubmit } from "../../hooks/useSubmit";
 import { toast } from "../../utils/toast";
-import { EmployeeLabels } from "./EmployeeCard";
-import { ageLabel, todayInputDate } from "./employeeDate";
+import { EmployeeLabels, EmployeeLink, EmployeePreviewButton } from "./EmployeeCard";
+import ProfileEditor from "./ProfileEditor";
+import ProfileFacts from "./ProfileFacts";
+import ProfileFieldPicker from "./ProfileFieldPicker";
+import { fieldsFor, isEditable, profileFactsFor, profileSections, selectableFields } from "./profileFields";
+import "./Profile.css";
 
-function profileDraft(user) {
-  return {
-    full_name: user.full_name,
-    position: user.position || "",
-    work_phone: user.work_phone || "",
-    birth_date: user.birth_date || "",
-    share_birth_date: Boolean(user.share_birth_date),
-    about: user.about || "",
-  };
-}
+const tabs = [
+  { id: "overview", label: "Обзор", icon: "list" },
+  { id: "work", label: "Работа", icon: "building" },
+  { id: "contacts", label: "Контакты", icon: "contacts" },
+  { id: "about", label: "Обо мне", icon: "chat" },
+  { id: "documents", label: "Документы", icon: "tasks" },
+  { id: "settings", label: "Настройки", icon: "settings" },
+];
 
-function ProfileForm({ profile, onSave }) {
-  const [draft, setDraft] = useState(() => profileDraft(profile));
-  const { pending, error, submit } = useSubmit();
-  const setField = (field) => (event) => {
-    const value = event.target.type === "checkbox" ? event.target.checked : event.target.value;
-    setDraft((current) => ({ ...current, [field]: value }));
-  };
-  const age = ageLabel(draft.birth_date);
+function ProfilePanel({ section, facts, editable, onEdit, onChoose }) {
+  const { title, icon } = profileSections[section];
+  const editLabel = facts.length ? "Изменить" : "Заполнить поля";
   return (
-    <form className="form-stack" onSubmit={(event) => {
-      event.preventDefault();
-      submit(async () => {
-        const updated = await api("/api/users/profile", {
-          method: "PATCH",
-          body: { ...draft, birth_date: draft.birth_date || null, share_birth_date: Boolean(draft.birth_date && draft.share_birth_date) },
-        });
-        setDraft(profileDraft(updated));
-        onSave(updated);
-        toast("Профиль обновлён");
-      });
-    }}>
-      <fieldset className="form-fieldset form-stack" disabled={pending}>
-        <div className="field-pair">
-          <label className="field">ФИО
-            <input className="input" autoComplete="name" required minLength={2} maxLength={200}
-              value={draft.full_name} onChange={setField("full_name")} />
-          </label>
-          <label className="field">Должность
-            <input className="input" autoComplete="organization-title" maxLength={120}
-              value={draft.position} onChange={setField("position")} />
-          </label>
-          <label className="field">Рабочий email
-            <input className="input" type="email" value={profile.email} readOnly />
-          </label>
-          <label className="field">Рабочий телефон
-            <input className="input" type="tel" autoComplete="work tel" maxLength={40}
-              value={draft.work_phone} onChange={setField("work_phone")} />
-          </label>
-          <label className="field">Дата рождения
-            <input className="input" type="date" autoComplete="bday" max={todayInputDate()}
-              value={draft.birth_date} onChange={setField("birth_date")} />
-          </label>
-          <div className="field">
-            <label htmlFor="profile-age">Возраст</label>
-            <output id="profile-age" className="input profile-age">{age || "—"}</output>
-          </div>
-        </div>
-        <label className="check-label">
-          <input type="checkbox" checked={Boolean(draft.birth_date && draft.share_birth_date)}
-            disabled={!draft.birth_date} onChange={setField("share_birth_date")} />
-          Показывать дату рождения и возраст коллегам
-        </label>
-        <label className="field">О себе
-          <textarea className="textarea" maxLength={1000} value={draft.about} onChange={setField("about")}
-            placeholder="Расскажите, чем занимаетесь и по каким вопросам к вам можно обратиться" />
-        </label>
-        {error && <p className="notice notice-error" role="alert">{error}</p>}
-        <div className="form-actions"><button className="btn btn-primary">{pending ? "Сохранение…" : "Сохранить"}</button></div>
-      </fieldset>
-    </form>
+    <section className={`panel profile-block profile-block-${section}`}>
+      <header className="profile-block-head">
+        <span className="profile-block-icon"><Icon name={icon} size={19} /></span>
+        <h2>{title}</h2>
+        {editable && <button type="button" className="btn btn-sm" aria-label={`${editLabel} · ${title}`}
+          onClick={() => onEdit(section)}>{editLabel}</button>}
+      </header>
+      {section === "documents" && <p className="muted profile-private">Эти сведения доступны только вам.</p>}
+      {facts.length > 0
+        ? <ProfileFacts facts={facts} section={section}
+          renderPerson={(person) => <EmployeeLink user={person} variant="name" />} />
+        : !editable && <button type="button" className="link-btn profile-add-fields" onClick={onChoose}>
+          <Icon name="plus" size={15} /> Добавить поля
+        </button>}
+    </section>
   );
 }
 
-export default function Profile({ onUserUpdated, theme, onToggleTheme, onLogout }) {
+export default function Profile({ tab, onTabChange, onUserUpdated, onLogout }) {
   const request = useApiResource("/api/users/profile");
   const [saved, setSaved] = useState(null);
+  const [editor, setEditor] = useState(null);
+  const [choosingFields, setChoosingFields] = useState(false);
   const profile = saved || request.data;
+  const active = tabs.some(({ id }) => id === tab) ? tab : "overview";
+
+  async function save(body) {
+    const updated = await api("/api/users/profile", { method: "PATCH", body });
+    setSaved(updated);
+    onUserUpdated(updated);
+    toast("Профиль обновлён");
+  }
+
+  if (!profile) return <div className="page profile-page"><RequestState request={request} /></div>;
+  const selected = profile.profile_fields ?? [];
+  const chooseFields = () => setChoosingFields(true);
+
+  function renderPanel(section, showEmpty = false) {
+    const facts = profileFactsFor(profile, section)
+      .filter(({ field }) => active !== "overview" || section !== "work" || !field.fixed);
+    const editable = fieldsFor(profile, section).some(isEditable);
+    if (!showEmpty && !facts.length && (active === "overview" || !editable)) return null;
+    return <ProfilePanel key={section} section={section} facts={facts} editable={editable}
+      onEdit={setEditor} onChoose={chooseFields} />;
+  }
+
+  function renderColumns(columns, fallbackSection) {
+    const visible = columns.map((sections) => {
+      const panels = sections.map((section) => renderPanel(section)).filter(Boolean);
+      return panels.length ? <div key={sections[0]}>{panels}</div> : null;
+    }).filter(Boolean);
+    return visible.length ? <div className="profile-columns">{visible}</div> : renderPanel(fallbackSection, true);
+  }
 
   return (
-    <div className="page">
-      <div className="page-head">
-        <h1 className="page-title">Профиль сотрудника</h1>
-        <button className="btn btn-danger" onClick={onLogout}>
-          <Icon name="logout" size={16} />Выйти
-        </button>
-      </div>
-      <div className="panel panel-pad profile-panel">
-        <RequestState request={request} />
-        {profile && <>
-          <div className="employee-summary">
-            <Avatar name={profile.full_name} src={profile.avatar} size={56} />
-            <div>
-              <h2>{profile.full_name}</h2>
-              {profile.position && <p className="muted">{profile.position}</p>}
-              <EmployeeLabels user={profile} />
-            </div>
-          </div>
-          <hr className="divider" />
-          <ProfileForm profile={profile} onSave={(updated) => { setSaved(updated); onUserUpdated(updated); }} />
-          <hr className="divider" />
-        </>}
-        <div className="profile-theme">
-          <div>
-            <strong>Оформление интерфейса</strong>
-            <p className="muted">Текущая тема · {theme === "dark" ? "Тёмная" : "Светлая"}</p>
-          </div>
-          <button className="btn" onClick={onToggleTheme}>
-            <Icon name={theme === "dark" ? "sun" : "moon"} size={16} />
-            {theme === "dark" ? "Светлая тема" : "Тёмная тема"}
+    <div className="page profile-page">
+      <section className="panel profile-hero">
+        <div className="profile-cover" aria-hidden="true" />
+        <div className="profile-hero-body">
+          <button type="button" className="profile-hero-avatar" aria-label="Изменить фото профиля" aria-haspopup="dialog"
+            title="Изменить фото профиля" onClick={() => setEditor("all")}>
+            <Avatar name={profile.full_name} src={profile.avatar} size={88} />
+            <span className="profile-avatar-edit"><Icon name="camera" size={14} /></span>
           </button>
+          <div className="profile-hero-identity">
+            <h1>{profile.full_name}</h1>
+            {profile.position?.trim() && <p>{profile.position}</p>}
+            <EmployeeLabels user={profile} />
+          </div>
+          <div className="profile-hero-actions">
+            <EmployeePreviewButton user={profile} />
+            <button type="button" className="btn" onClick={chooseFields}><Icon name="settings" size={16} />Выбрать поля</button>
+            <button type="button" className="btn btn-primary" onClick={() => setEditor("all")}>Редактировать</button>
+          </div>
         </div>
-      </div>
+        <nav className="profile-nav" aria-label="Разделы профиля">
+          {tabs.map(({ id, icon, label }) => (
+            <button key={id} type="button" className="profile-nav-item" aria-current={active === id ? "page" : undefined}
+              onClick={() => onTabChange(id)}><Icon name={icon} size={17} />{label}</button>
+          ))}
+        </nav>
+      </section>
+
+      {active === "overview" && renderColumns([["work", "story", "skills", "interests"], ["contacts", "personal", "links"]], "contacts")}
+      {active === "work" && renderPanel("work", true)}
+      {active === "contacts" && renderColumns([["contacts"], ["links"]], "contacts")}
+      {active === "about" && renderColumns([["story", "skills"], ["personal", "interests"]], "story")}
+      {active === "documents" && renderPanel("documents", true)}
+      {active === "settings" && <div className="profile-columns profile-settings">
+        <section className="panel profile-block">
+          <h2>Видимость профиля</h2>
+          <p className="muted">Выбрано полей {selected.length} из {selectableFields.length}.</p>
+          {selected.includes("birth_date") && profile.birth_date && <p className="muted">
+            Дата рождения и возраст {profile.share_birth_date ? "видны коллегам." : "скрыты от коллег."}
+          </p>}
+          <button type="button" className="btn" onClick={chooseFields}>Настроить поля</button>
+        </section>
+        <section className="panel profile-block">
+          <h2>Аккаунт</h2>
+          <p>{profile.email}</p>
+          <button type="button" className="btn btn-danger" onClick={onLogout}><Icon name="logout" size={16} />Выйти</button>
+        </section>
+      </div>}
+
+      {choosingFields && <ProfileFieldPicker profile={profile} onSave={save} onClose={() => setChoosingFields(false)} />}
+      {editor && <ProfileEditor key={`editor-${editor}`} profile={profile} section={editor} onSave={save} onClose={() => setEditor(null)} />}
     </div>
   );
 }

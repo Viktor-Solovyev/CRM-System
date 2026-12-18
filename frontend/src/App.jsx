@@ -64,6 +64,7 @@ export default function App() {
   const [currentUser, setCurrentUser] = useState(null);
   const [booting, setBooting] = useState(() => Boolean(getToken() && !inviteToken));
   const [dealRevision, setDealRevision] = useState(0);
+  const [assignmentsRevision, setAssignmentsRevision] = useState(0);
   const pipelinesRequest = useApiResource(can(currentUser, "pipelines.view") ? "/api/pipelines" : null);
   const pipelines = pipelinesRequest.data?.items || [];
   const selectedPipelineId = query.get("pipeline") || pipelines[0]?.pipeline_id || "";
@@ -155,6 +156,11 @@ export default function App() {
   const showRoute = (routeId) => navigate(ROUTES[routeId][0]);
   const toggleTheme = () => setTheme((value) => value === "dark" ? "light" : "dark");
 
+  function handleAssignmentsChanged(updated) {
+    setAssignmentsRevision((revision) => revision + 1);
+    setCurrentUser((user) => user?.user_id === updated.user_id ? { ...user, ...updated } : user);
+  }
+
   if (booting && !inviteToken) {
     return <div className="auth-page"><div className="muted" role="status">Загрузка CRM…</div><Toaster /></div>;
   }
@@ -163,7 +169,7 @@ export default function App() {
   }
 
   return (
-    <EmployeeCardProvider>
+    <EmployeeCardProvider canManage={can(currentUser, "org.manage")} onAssignmentsChanged={handleAssignmentsChanged}>
     <div className="app-shell">
       <Sidebar
         collapsed={collapsed}
@@ -215,7 +221,8 @@ export default function App() {
           {route === "company" && <Company tab={companyTab} departmentId={query.get("department") || ""}
             onTabChange={(tab, department) => changeQuery({ tab: tab === "structure" ? "" : tab, department }, { replace: false })}
             canManage={can(currentUser, "org.manage")} canInvite={can(currentUser, "users.invite")}
-            currentUserId={currentUser.user_id}
+            currentUserId={currentUser.user_id} assignmentsRevision={assignmentsRevision}
+            onAssignmentsChanged={handleAssignmentsChanged}
             onCurrentUserChanged={(user) => { if (user?.user_id === currentUser.user_id) setCurrentUser(user); }} />}
           {route === "messenger" && <Messenger section={chatSection} sections={chatSections} currentUser={currentUser}
             activeId={query.get("chat") || ""} person={chatSection.id === "direct" ? query.get("person") : ""}
@@ -225,7 +232,9 @@ export default function App() {
               else navigate(`/tasks/my?task=${encodeURIComponent(id)}&tab=details`, { state: { fromMessenger: true } });
             }} />}
           {route === "profile" && (
-            <Profile key={currentUser.user_id} onUserUpdated={setCurrentUser} theme={theme} onToggleTheme={toggleTheme} onLogout={handleLogout} />
+            <Profile key={currentUser.user_id} tab={query.get("tab")}
+              onTabChange={(tab) => changeQuery({ tab: tab === "overview" ? null : tab }, { replace: false })}
+              onUserUpdated={setCurrentUser} onLogout={handleLogout} />
           )}
         </main>
       </div>

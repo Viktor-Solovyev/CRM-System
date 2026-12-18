@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "../../api/client";
 import { EmployeeLink } from "../Profile/EmployeeCard";
 import CheckboxGroup from "../../components/CheckboxGroup/CheckboxGroup";
@@ -9,6 +9,16 @@ import RequestState from "../../components/RequestState/RequestState";
 import { useSubmit } from "../../hooks/useSubmit";
 import { expandPermissions, PERMISSION_SECTIONS, togglePermissionWithCascade } from "../../utils/permissions";
 import { toast } from "../../utils/toast";
+import PermissionTableViewport from "./PermissionTableViewport";
+
+function savedRoleOrder(key) {
+  try {
+    const order = JSON.parse(localStorage.getItem(key));
+    return Array.isArray(order) ? order.filter((id) => typeof id === "string") : [];
+  } catch {
+    return [];
+  }
+}
 
 function HelpTooltip({ text }) {
   if (!text) return null;
@@ -53,7 +63,7 @@ function RoleNameModal({ role, roles, initialCopyId = "", onClose, onSaved }) {
             toast("Роль обновлена");
           } else {
             const source = roles.find((item) => item.role_id === copyFromId);
-            const permissions = source?.is_system
+            const permissions = source?.permissions?.["*"]
               ? expandPermissions({
                 "tasks.work_all": true,
                 "tasks.assign_other_departments": true,
@@ -188,9 +198,17 @@ export default function PermissionsMatrix({
   users,
   departments,
   canManage,
+  currentUserId,
   onRolesChanged,
 }) {
-  const roles = rolesRequest.data?.items || [];
+  const orderKey = `crm_role_column_order:${currentUserId}`;
+  const [roleOrder, setRoleOrder] = useState(() => savedRoleOrder(orderKey));
+  const [draggedColumn, setDraggedColumn] = useState(null);
+  const roleDrag = useRef(null);
+  const positions = new Map(roleOrder.map((id, index) => [id, index]));
+  const roles = [...(rolesRequest.data?.items || [])].sort((left, right) =>
+    (positions.get(left.role_id) ?? roleOrder.length) - (positions.get(right.role_id) ?? roleOrder.length));
+  const savedPermissions = JSON.stringify(rolesRequest.data?.items?.map(({ role_id, permissions }) => [role_id, permissions]));
   const [draftPerms, setDraftPerms] = useState({});
   const [addChoiceOpen, setAddChoiceOpen] = useState(false);
   const [roleModal, setRoleModal] = useState(null);
@@ -199,14 +217,113 @@ export default function PermissionsMatrix({
 
   useEffect(() => {
     setDraftPerms({});
-  }, [rolesRequest.data]);
+  }, [savedPermissions]);
+
+  useEffect(() => () => cancelAnimationFrame(roleDrag.current?.frame), []);
 
   const usersById = new Map(users.map((user) => [user.user_id, user]));
   const deptsById = new Map(departments.map((dept) => [dept.department_id, dept]));
   const dirtyRoleIds = Object.keys(draftPerms);
+  const draggedIndex = roles.findIndex((role) => role.role_id === draggedColumn?.source);
+
+  function moveRole(source, target) {
+    const ids = roles.map((role) => role.role_id);
+    const from = ids.indexOf(source);
+    const to = ids.indexOf(target);
+    if (from < 0 || to < 0 || from === to) return;
+    ids.splice(from, 1);
+    ids.splice(to, 0, source);
+    setRoleOrder(ids);
+    try {
+      localStorage.setItem(orderKey, JSON.stringify(ids));
+    } catch {
+      // Keep the new order for the current view when browser storage is unavailable.
+    }
+  }
+
+  function startRoleDrag(event, source) {
+    if (roleDrag.current || !event.isPrimary || event.button !== 0) return;
+    const grip = event.currentTarget;
+    const row = grip.closest("tr");
+    grip.setPointerCapture(event.pointerId);
+    roleDrag.current = {
+      pointerId: event.pointerId,
+      source,
+      target: source,
+      startX: event.clientX,
+      x: event.clientX,
+      viewport: grip.closest(".perm-table-wrap"),
+      label: row.firstElementChild,
+      columns: [...row.querySelectorAll("[data-role-column]")],
+    };
+  }
+
+  function updateRoleDrag(autoScroll = true) {
+    const drag = roleDrag.current;
+    const bounds = drag.viewport.getBoundingClientRect();
+    const right = bounds.left + drag.viewport.clientWidth;
+    const left = Math.min(drag.label.getBoundingClientRect().right, right - 1);
+    const x = Math.min(Math.max(drag.x, left), right - 1);
+    const edge = Math.min(36, (right - left) / 3);
+    if (autoScroll) {
+      const previous = drag.viewport.scrollLeft;
+      const step = x < left + edge ? -12 : x > right - edge ? 12 : 0;
+      drag.viewport.scrollLeft += step;
+      if (drag.viewport.scrollLeft !== previous) {
+        drag.frame = requestAnimationFrame(() => {
+          drag.frame = null;
+          updateRoleDrag();
+        });
+      }
+    }
+    const column = drag.columns.find((item) => x < item.getBoundingClientRect().right) || drag.columns.at(-1);
+    const target = column.dataset.roleColumn;
+    if (target !== drag.target) {
+      drag.target = target;
+      if (autoScroll) setDraggedColumn({ source: drag.source, target });
+    }
+  }
+
+  function moveRolePointer(event) {
+    const drag = roleDrag.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    drag.x = event.clientX;
+    if (!drag.active) {
+      if (Math.abs(drag.x - drag.startX) < 5) return;
+      drag.active = true;
+      setDraggedColumn({ source: drag.source, target: drag.source });
+    }
+    if (drag.frame == null) updateRoleDrag();
+  }
+
+  function endRoleDrag(event, commit = false) {
+    const drag = roleDrag.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    cancelAnimationFrame(drag.frame);
+    if (commit && drag.active) {
+      drag.x = event.clientX;
+      updateRoleDrag(false);
+      moveRole(drag.source, drag.target);
+    }
+    roleDrag.current = null;
+    setDraggedColumn(null);
+  }
+
+  function moveRoleWithKeyboard(event, index) {
+    const step = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
+    if (!step) return;
+    event.preventDefault();
+    const target = roles[index + step];
+    if (!target) return;
+    const grip = event.currentTarget;
+    moveRole(roles[index].role_id, target.role_id);
+    requestAnimationFrame(() => {
+      grip.focus({ preventScroll: true });
+      grip.scrollIntoView({ block: "nearest", inline: "nearest" });
+    });
+  }
 
   function rolePermissions(role) {
-    if (role.is_system) return { "*": true };
     return draftPerms[role.role_id] || expandPermissions(role.permissions);
   }
 
@@ -260,15 +377,26 @@ export default function PermissionsMatrix({
       <RequestState request={rolesRequest} empty={!roles.length ? "Ролей пока нет" : ""} />
 
       {roles.length > 0 && (
-        <div className="perm-table-wrap">
+        <PermissionTableViewport>
           <table className="perm-table">
             <thead>
               <tr>
                 <th className="perm-sticky-col">Право доступа</th>
-                {roles.map((role) => (
-                  <th key={role.role_id} className="perm-role-col">
+                {roles.map((role, index) => (
+                  <th key={role.role_id} scope="col" className="perm-role-col" data-role-column={role.role_id}
+                    data-drag-state={draggedColumn?.source === role.role_id ? "source"
+                      : draggedColumn?.target === role.role_id ? (index < draggedIndex ? "before" : "after") : undefined}>
                     <div className="perm-role-col-inner">
                       <div className={`perm-role-pill ${role.is_system ? "is-system" : ""}`} title={role.description || undefined}>
+                        {roles.length > 1 && <button type="button" className="btn btn-ghost btn-icon btn-sm perm-role-grip"
+                          title="Перетащить столбец или нажать ←/→"
+                          aria-label={`Переместить столбец · ${role.name}`} aria-keyshortcuts="ArrowLeft ArrowRight"
+                          onPointerDown={(event) => startRoleDrag(event, role.role_id)} onPointerMove={moveRolePointer}
+                          onPointerUp={(event) => endRoleDrag(event, true)}
+                          onPointerCancel={endRoleDrag} onLostPointerCapture={endRoleDrag}
+                          onKeyDown={(event) => moveRoleWithKeyboard(event, index)}>
+                          <Icon name="grip" size={15} />
+                        </button>}
                         <span>{role.name}</span>
                         {!role.is_system && canManage && (
                           <button
@@ -349,7 +477,7 @@ export default function PermissionsMatrix({
               ))}
             </tbody>
           </table>
-        </div>
+        </PermissionTableViewport>
       )}
 
       {addChoiceOpen && (

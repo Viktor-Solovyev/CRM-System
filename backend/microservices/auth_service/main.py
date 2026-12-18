@@ -34,12 +34,22 @@ from microservices.shared.security import (
 )
 
 from .invite_delivery import DeliveryChannel, deliver_invite, public_invite_url
+from .profile_fields import PUBLIC_PROFILE_FIELDS, REQUIRED_WORK_PROFILE_FIELDS, ProfileDetails, ProfileField
 
 SCHEMA_PATH = Path(__file__).parent / "schema.sql"
 MAX_FAILED_ATTEMPTS = 5
 LOCK_DURATION_MINUTES = 10
 MAX_AVATAR_LEN = 450_000
 ALLOWED_AVATAR_PREFIXES = ("data:image/png;base64,", "data:image/jpeg;base64,", "data:image/webp;base64,")
+FIRST_ADMIN_EMAIL = os.getenv("FIRST_ADMIN_EMAIL", "admin@company.local").strip().lower()
+BASIC_EMPLOYEE_ROLE_ID = "d14900e4-23ca-4a4d-990a-41b88f21cd0c"
+BASIC_EMPLOYEE_PERMISSIONS = {
+    "tasks.work_own": True,
+    "boards.view": True,
+    "pipelines.view": True,
+    "deals.work_own": True,
+    "contacts.view": True,
+}
 
 ROLE_PRESETS = [
     (
@@ -151,8 +161,7 @@ async def _load_user_context(user_id: str, *, include_inactive: bool = False) ->
             roles.append({"role_id": rid, "name": row["name"]})
 
     director_id = await database.fetch_val("SELECT director_user_id FROM auth_schema.company_settings WHERE id = 1")
-    admin_email = os.getenv("FIRST_ADMIN_EMAIL", "admin@company.local").strip().lower()
-    if (director_id and str(director_id) == str(user_id)) or user_row["email"].strip().lower() == admin_email:
+    if (director_id and str(director_id) == str(user_id)) or user_row["email"].strip().lower() == FIRST_ADMIN_EMAIL:
         parsed_perms.append({"*": True})
 
     merged_perms = expand_permissions(merge_permissions(parsed_perms))
@@ -198,7 +207,7 @@ get_current_user = make_auth_dependency(
 
 
 async def _seed_defaults() -> None:
-    # Единственная системная роль — «Полный доступ»; мигрируем старую «Администратор» при её наличии
+    # Мигрируем старую роль «Администратор» в «Полный доступ» при её наличии.
     full_role = await database.fetch_one("SELECT role_id FROM auth_schema.roles WHERE name = 'Полный доступ'")
     old_admin_role = await database.fetch_one("SELECT role_id FROM auth_schema.roles WHERE name = 'Администратор'")
     full_name, full_desc, full_sys, full_perms = ROLE_PRESETS[0]
@@ -216,6 +225,25 @@ async def _seed_defaults() -> None:
                ON CONFLICT (name) DO NOTHING""",
             {"name": full_name, "desc": full_desc, "is_sys": full_sys, "perms": json.dumps(full_perms)},
         )
+
+    await database.execute(
+        """INSERT INTO auth_schema.roles (role_id, name, description, is_system, permissions)
+           VALUES (
+               :rid,
+               CASE WHEN EXISTS (SELECT 1 FROM auth_schema.roles WHERE name = :name AND role_id <> :rid)
+                    THEN :alternate_name ELSE :name END,
+               :description, TRUE, CAST(:permissions AS jsonb)
+           )
+           ON CONFLICT (role_id) DO UPDATE
+               SET description = EXCLUDED.description, is_system = TRUE, permissions = EXCLUDED.permissions""",
+        {
+            "rid": BASIC_EMPLOYEE_ROLE_ID,
+            "name": "Базовый доступ",
+            "alternate_name": f"Базовый доступ ({BASIC_EMPLOYEE_ROLE_ID[:8]})",
+            "description": "Свои задачи и сделки, просмотр доступных досок, воронок и клиентов",
+            "permissions": json.dumps(BASIC_EMPLOYEE_PERMISSIONS),
+        },
+    )
 
     # Шаблонные редактируемые роли по умолчанию (Руководитель отдела, Менеджер)
     has_editable_roles = await database.fetch_val("SELECT COUNT(*) FROM auth_schema.roles WHERE is_system = FALSE")
@@ -244,7 +272,6 @@ async def _seed_defaults() -> None:
     if existing_user:
         return
 
-    admin_email = os.getenv("FIRST_ADMIN_EMAIL", "admin@company.local").strip().lower()
     admin_password = os.getenv("FIRST_ADMIN_PASSWORD", "").strip()
     admin_name = os.getenv("FIRST_ADMIN_NAME", "Администратор").strip()
 
@@ -260,7 +287,7 @@ async def _seed_defaults() -> None:
         """INSERT INTO auth_schema.users (user_id, email, full_name, password_hash)
            VALUES (:uid, :email, :name, :pwd)
            ON CONFLICT (email) DO NOTHING""",
-        {"uid": admin_id, "email": admin_email, "name": admin_name, "pwd": pwd_hash},
+        {"uid": admin_id, "email": FIRST_ADMIN_EMAIL, "name": admin_name, "pwd": pwd_hash},
     )
 
     admin_role = await database.fetch_one(
@@ -368,6 +395,7 @@ class InviteCreateRequest(EmployeeAssignments):
     channel: DeliveryChannel = "link"
     full_name: str = Field(default="", max_length=200)
     expires_hours: int = Field(default=72, ge=1, le=720)
+    basic_access: bool = False
 
 
 class InviteAcceptRequest(BaseModel):
@@ -394,6 +422,8 @@ class ProfileUpdateRequest(BaseModel):
     work_phone: str | None = Field(default=None, max_length=40)
     about: str | None = Field(default=None, max_length=1000)
     share_birth_date: bool | None = None
+    profile_fields: list[ProfileField] | None = Field(default=None, max_length=30)
+    profile_data: ProfileDetails | None = None
 
 
 class DepartmentRequest(BaseModel):
@@ -527,9 +557,14 @@ def invite_phone(value: str | None) -> str:
 @app.post("/api/auth/invites", status_code=201)
 async def create_invite(body: InviteCreateRequest, current_user: CurrentUser = Depends(get_current_user)):
     require_permission(current_user, "users.invite")
+    if body.basic_access and (body.channel == "link" or body.role_ids or body.department_ids):
+        raise HTTPException(status_code=422, detail="Используйте почту или SMS для назначения базового доступа без дополнительных ролей и отделов")
     if body.role_ids or body.department_ids:
         require_permission(current_user, "org.manage")
     email_norm = invite_email(body.email) if body.channel == "email" or (body.channel == "link" and body.email) else None
+    if body.basic_access and email_norm == FIRST_ADMIN_EMAIL:
+        raise HTTPException(status_code=409, detail="Этот email зарезервирован для администратора")
+    role_ids = [BASIC_EMPLOYEE_ROLE_ID] if body.basic_access else [str(value) for value in body.role_ids]
     recipient = invite_phone(body.phone) if body.channel == "sms" else email_norm
     if email_norm:
         existing = await database.fetch_one(
@@ -552,7 +587,7 @@ async def create_invite(body: InviteCreateRequest, current_user: CurrentUser = D
             "email": email_norm,
             "channel": body.channel,
             "name": body.full_name.strip(),
-            "rids": json.dumps([str(value) for value in body.role_ids]),
+            "rids": json.dumps(role_ids),
             "dids": json.dumps([str(value) for value in body.department_ids]),
             "creator": current_user.user_id,
             "exp": expires_at,
@@ -639,6 +674,10 @@ async def accept_invite(token: str, body: InviteAcceptRequest):
         raise HTTPException(status_code=410, detail="Срок действия приглашения истёк")
 
     email = invite["email"] or invite_email(body.email)
+    role_ids = invite["role_ids"] if isinstance(invite["role_ids"], list) else json.loads(invite["role_ids"])
+    dept_ids = invite["department_ids"] if isinstance(invite["department_ids"], list) else json.loads(invite["department_ids"])
+    if BASIC_EMPLOYEE_ROLE_ID in role_ids and email == FIRST_ADMIN_EMAIL:
+        raise HTTPException(status_code=409, detail="Этот email зарезервирован для администратора")
     pwd_hash = await asyncio.to_thread(hash_password, body.password, config.password_pepper)
     async with database.transaction():
         claimed = await database.fetch_one(
@@ -649,8 +688,6 @@ async def accept_invite(token: str, body: InviteAcceptRequest):
         )
         if not claimed:
             raise HTTPException(status_code=410, detail="Приглашение уже использовано или истекло")
-        role_ids = invite["role_ids"] if isinstance(invite["role_ids"], list) else json.loads(invite["role_ids"])
-        dept_ids = invite["department_ids"] if isinstance(invite["department_ids"], list) else json.loads(invite["department_ids"])
         user_id = await insert_employee(email, body.full_name.strip(), pwd_hash, role_ids, dept_ids)
 
     ctx = await _load_user_context(user_id)
@@ -698,22 +735,50 @@ async def list_users(current_user: CurrentUser = Depends(get_current_user)):
 async def _load_employee_profile(user_id: str, *, own: bool = False) -> Dict[str, Any]:
     user = await _load_user_context(user_id, include_inactive=not own)
     details = await database.fetch_one(
-        """SELECT birth_date, position, work_phone, about, share_birth_date
+        """SELECT birth_date, position, work_phone, about, share_birth_date, profile_fields, profile_data, created_at
            FROM auth_schema.users WHERE user_id = :uid""",
         {"uid": user_id},
     )
     if not user or not details:
         raise HTTPException(status_code=404, detail="Сотрудник не найден")
 
-    profile = {field: details[field] for field in ("position", "work_phone", "about")}
-    if own or details["share_birth_date"]:
-        profile["birth_date"] = details["birth_date"]
+    fields = details["profile_fields"]
+    if isinstance(fields, str):
+        fields = json.loads(fields)
+    fields = [field for field in (fields or []) if field not in REQUIRED_WORK_PROFILE_FIELDS]
+    if not own:
+        fields = [field for field in fields if field in PUBLIC_PROFILE_FIELDS]
+    stored = details["profile_data"]
+    if isinstance(stored, str):
+        stored = json.loads(stored)
+
+    managers = []
+    if "managers" in fields:
+        heads = await database.fetch_all(
+            """SELECT DISTINCT manager.user_id, manager.full_name
+               FROM auth_schema.user_departments ud
+               JOIN auth_schema.departments dept ON dept.department_id = ud.department_id
+               JOIN auth_schema.users manager ON manager.user_id = dept.head_user_id
+               WHERE ud.user_id = :uid AND manager.user_id <> :uid AND manager.is_active
+               ORDER BY manager.full_name""",
+            {"uid": user_id},
+        )
+        managers = [{"user_id": str(head["user_id"]), "full_name": head["full_name"]} for head in heads]
+
+    personal_fields = ("work_phone", "about", "birth_date")
+    profile = {field: details[field] for field in personal_fields if own or field in fields}
+    profile.update(position=details["position"], profile_fields=fields, managers=managers)
+    if own or "registered_at" in fields:
+        profile["registered_at"] = details["created_at"]
     if own:
-        return {**user, **profile, "share_birth_date": details["share_birth_date"]}
+        return {**user, **profile, "profile_data": stored, "share_birth_date": details["share_birth_date"]}
+    if not details["share_birth_date"]:
+        profile.pop("birth_date", None)
     card = {field: user[field] for field in (
         "user_id", "full_name", "email", "avatar", "is_active", "roles", "departments",
     )}
-    return {**card, **profile}
+    public_details = {field: stored[field] for field in fields if field in stored}
+    return {**card, **profile, "profile_data": public_details}
 
 
 @app.get("/api/users/profile")
@@ -750,6 +815,17 @@ async def update_profile(body: ProfileUpdateRequest, current_user: CurrentUser =
     if body.share_birth_date is not None:
         updates.append("share_birth_date = :share_birth_date")
         params["share_birth_date"] = body.share_birth_date
+    if body.profile_fields is not None:
+        selected = [field for field in dict.fromkeys(body.profile_fields) if field not in REQUIRED_WORK_PROFILE_FIELDS]
+        updates.append("profile_fields = CAST(:profile_fields AS jsonb)")
+        params["profile_fields"] = json.dumps(selected)
+    if body.profile_data is not None:
+        changes = body.profile_data.model_dump(exclude_unset=True, mode="json")
+        if changes:
+            updates.append("profile_data = profile_data || CAST(:profile_data AS jsonb)")
+            params["profile_data"] = json.dumps({
+                field: value.strip() if isinstance(value, str) else value for field, value in changes.items()
+            })
 
     if updates:
         await database.execute(
@@ -1050,7 +1126,7 @@ async def list_roles(current_user: CurrentUser = Depends(get_current_user)):
         perms = item["permissions"]
         if isinstance(perms, str):
             perms = json.loads(perms)
-        item["permissions"] = {"*": True} if item["is_system"] else expand_permissions(perms)
+        item["permissions"] = expand_permissions(perms)
         item["user_ids"] = users_by_role.get(rid, [])
         item["department_ids"] = depts_by_role.get(rid, [])
         items.append(item)
@@ -1085,7 +1161,7 @@ async def update_role(role_id: str, body: RoleRequest, current_user: CurrentUser
     if not existing:
         raise HTTPException(status_code=404, detail="Роль не найдена")
     if existing["is_system"]:
-        raise HTTPException(status_code=400, detail="Системную роль «Полный доступ» нельзя изменять")
+        raise HTTPException(status_code=400, detail="Системную роль нельзя изменять")
     perms = expand_permissions(body.permissions)
     await database.execute(
         """UPDATE auth_schema.roles
@@ -1136,6 +1212,26 @@ async def delete_role(role_id: str, current_user: CurrentUser = Depends(get_curr
     return {"status": "deleted"}
 
 
+@app.get("/api/org/users/{user_id}/assignments")
+async def get_user_assignments(user_id: uuid.UUID, current_user: CurrentUser = Depends(get_current_user)):
+    require_permission(current_user, "org.manage")
+    row = await database.fetch_one(
+        """SELECT
+               ARRAY(SELECT role_id FROM auth_schema.user_roles WHERE user_id = u.user_id ORDER BY role_id) AS role_ids,
+               ARRAY(SELECT department_id FROM auth_schema.user_departments WHERE user_id = u.user_id
+                     ORDER BY department_id) AS department_ids
+           FROM auth_schema.users u
+           WHERE u.user_id = :uid AND u.is_active""",
+        {"uid": str(user_id)},
+    )
+    if row is None:
+        raise HTTPException(status_code=404, detail="Активный сотрудник не найден")
+    return {
+        "role_ids": [str(role_id) for role_id in row["role_ids"]],
+        "department_ids": [str(department_id) for department_id in row["department_ids"]],
+    }
+
+
 @app.put("/api/org/users/{user_id}/assignments")
 async def update_user_assignments(
     user_id: str,
@@ -1144,6 +1240,12 @@ async def update_user_assignments(
 ):
     require_permission(current_user, "org.manage")
     async with database.transaction():
+        active = await database.fetch_val(
+            "SELECT user_id FROM auth_schema.users WHERE user_id = :uid AND is_active FOR UPDATE",
+            {"uid": user_id},
+        )
+        if active is None:
+            raise HTTPException(status_code=404, detail="Активный сотрудник не найден")
         await database.execute("DELETE FROM auth_schema.user_roles WHERE user_id = :uid", {"uid": user_id})
         await database.execute("DELETE FROM auth_schema.user_departments WHERE user_id = :uid", {"uid": user_id})
         for rid in body.role_ids:
@@ -1156,4 +1258,4 @@ async def update_user_assignments(
                 "INSERT INTO auth_schema.user_departments (user_id, department_id) VALUES (:uid, :did) ON CONFLICT DO NOTHING",
                 {"uid": user_id, "did": did},
             )
-    return await _load_user_context(user_id)
+        return await _load_user_context(user_id)
